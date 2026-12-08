@@ -1,7 +1,7 @@
 import os
-from typing import Any, ClassVar, List, Union
+from typing import Annotated, Any, ClassVar, List, Union
 from pydantic import field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -19,7 +19,9 @@ class Settings(BaseSettings):
     PORT: int = 8000
     WORKERS: int = 2
 
-    ALLOWED_ORIGINS: List[str] = ["*"]
+    # NoDecode keeps pydantic-settings from JSON-decoding the env value first,
+    # so the documented comma-separated form ("https://a,https://b") works.
+    ALLOWED_ORIGINS: Annotated[List[str], NoDecode] = ["*"]
 
     @field_validator("ALLOWED_ORIGINS", mode="before")
     @classmethod

@@ -262,3 +262,26 @@ def test_oidc_jwks_verification_and_claim_mapping(monkeypatch):
         pem, algorithm="RS256", headers={"kid": "unknown-kid"},
     )
     assert client.get(f"{AUTH}/me", headers=_bearer(untrusted)).status_code == 401
+
+
+def test_allowed_origins_accepts_comma_separated_env(monkeypatch):
+    """The documented env form must not be JSON-decoded by pydantic-settings."""
+    from app.config import Settings
+
+    monkeypatch.setenv(
+        "ALLOWED_ORIGINS", "https://console.example.com,https://admin.example.com"
+    )
+    parsed = Settings()
+    assert parsed.ALLOWED_ORIGINS == [
+        "https://console.example.com",
+        "https://admin.example.com",
+    ]
+
+
+def test_allowed_origins_accepts_single_url_env(monkeypatch):
+    """A single origin is not valid JSON either; it must still load."""
+    from app.config import Settings
+
+    monkeypatch.setenv("ALLOWED_ORIGINS", "https://your-app.vercel.app")
+    parsed = Settings()
+    assert parsed.ALLOWED_ORIGINS == ["https://your-app.vercel.app"]

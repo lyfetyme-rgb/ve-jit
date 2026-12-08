@@ -37,6 +37,18 @@ def test_console_ui_also_has_own_config():
     assert "function api(path)" in app
 
 
+def test_authenticated_panels_load_after_sign_in():
+    """BENGAL/PCI/DLQ must run inside boot(), after the token exists."""
+    app = (FRONTEND / "app.js").read_text(encoding="utf-8")
+    assert "loadPci().catch" not in app
+    assert "loadBengal().catch" not in app
+    boot_start = app.index("async function boot()")
+    boot_end = app.index("boot().catch", boot_start)
+    boot_body = app[boot_start:boot_end]
+    for call in ("loadPci()", "loadBengal()", "loadDlqBanner()"):
+        assert call in boot_body, f"{call} must run from boot() after sign-in"
+
+
 def test_no_secrets_in_static_bundle():
     for path in FRONTEND.rglob("*"):
         if path.is_file():

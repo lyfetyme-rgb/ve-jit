@@ -85,9 +85,6 @@ document.getElementById("planesBtn").addEventListener("click", loadPlanes);
 document.getElementById("edgeBtn").addEventListener("click", loadEdge);
 document.getElementById("recsBtn").addEventListener("click", loadRecommendations);
 document.getElementById("anomaliesBtn").addEventListener("click", loadAnomalies);
-loadPci().catch(console.error);
-loadBengal().catch(console.error);
-loadDlqBanner().catch(console.error);
 
 async function loadDlqBanner() {
   try {
@@ -181,7 +178,10 @@ async function boot() {
     const ok = await window.VEJIT_AUTH.login();
     if (!ok) return;
   }
-  await Promise.all([loadHealth(), loadQueue(), loadJit(), listInventory(), loadPlanes(), loadEdge()]);
+  await Promise.all([
+    loadHealth(), loadQueue(), loadJit(), listInventory(), loadPlanes(), loadEdge(),
+    loadPci(), loadBengal(), loadDlqBanner(),
+  ]);
   await Promise.all([loadNetworkInsights(), loadPercentile()]);
 }
 
