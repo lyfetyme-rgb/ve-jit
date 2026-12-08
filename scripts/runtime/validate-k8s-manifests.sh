@@ -7,4 +7,9 @@ if ! command -v kubectl >/dev/null 2>&1; then
   exit 1
 fi
 
-kubectl apply --dry-run=client -k infrastructure/kubernetes
+# Render the base and production overlays locally. This catches broken
+# kustomization references and patch targets without requiring a cluster.
+kubectl kustomize infrastructure/kubernetes >/dev/null
+kubectl kustomize infrastructure/kubernetes/production >/dev/null
+
+echo "Kubernetes overlays render cleanly"

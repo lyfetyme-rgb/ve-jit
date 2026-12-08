@@ -24,8 +24,15 @@ spec:
             - secretRef:
                 name: vejit-secrets
           env:
+            # Replace the base env list so its SQLite DATABASE_URL cannot
+            # override the managed PostgreSQL URL supplied by the Secret.
+            - $patch: replace
             - name: RETAILER_CONFIG
               value: /etc/vejit/retailers.json
+            - name: REDIS_URL
+              value: redis://vejit-redis:6379/0
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: vejit-kafka:9092
           resources:
             requests:
               cpu: 250m

@@ -3,20 +3,9 @@ kind: Kustomization
 namespace: vejit-platform
 
 resources:
-  - ../base/namespace.yaml
-  - ../base/backend-service.yaml
-  - ../workers/queue-worker-deployment.yaml
-  - ../workers/network-worker-deployment.yaml
-  - ../base/redis-deployment.yaml
-  - ../base/redis-service.yaml
-  - ../base/zookeeper-deployment.yaml
-  - ../base/zookeeper-service.yaml
-  - ../base/kafka-deployment.yaml
-  - ../base/kafka-service.yaml
-  - ../monitoring/prometheus-deployment.yaml
-  - ../monitoring/prometheus-service.yaml
-  - ../monitoring/grafana-deployment.yaml
-  - ../monitoring/grafana-service.yaml
+  - ../base
+  - ../workers
+  - ../monitoring
   - configmap.yaml
 
 # The real vejit-secrets Secret is created from your vault and intentionally

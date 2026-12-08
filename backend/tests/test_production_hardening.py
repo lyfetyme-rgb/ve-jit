@@ -2,6 +2,8 @@
 
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import uuid
 
@@ -140,3 +142,52 @@ def test_production_deployment_artifacts_are_valid():
     assert rules["spec"]["groups"][0]["rules"]
     with open(os.path.join(root, "config", "retailers.demo.json"), encoding="utf-8") as handle:
         assert len(json.load(handle)["retailers"]) == 3
+
+
+def test_production_overlay_references_its_base_and_patches_backend():
+    yaml = pytest.importorskip("yaml")
+    root = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+    k8s = os.path.join(root, "infrastructure", "kubernetes", "production")
+    with open(os.path.join(k8s, "kustomization.yaml"), encoding="utf-8") as handle:
+        overlay = yaml.safe_load(handle)
+    resources = overlay["resources"]
+    # Kustomize refuses local files outside the overlay root. Bases and
+    # sibling resource groups must be referenced as directories.
+    assert not any(
+        resource.startswith("../") and resource.endswith((".yaml", ".yml"))
+        for resource in resources
+    )
+    assert "../base" in resources
+
+    base_dir = os.path.join(root, "infrastructure", "kubernetes", "base")
+    with open(os.path.join(base_dir, "kustomization.yaml"), encoding="utf-8") as handle:
+        base = yaml.safe_load(handle)
+    assert "backend-deployment.yaml" in base["resources"]
+
+    with open(os.path.join(k8s, "backend-patch.yaml"), encoding="utf-8") as handle:
+        patch = yaml.safe_load(handle)
+    assert patch["kind"] == "Deployment"
+    assert patch["metadata"]["name"] == "vejit-backend"
+    env = patch["spec"]["template"]["spec"]["containers"][0]["env"]
+    # Replacing the base env list prevents the SQLite DATABASE_URL from
+    # overriding the managed PostgreSQL URL injected from the Secret.
+    assert {"$patch": "replace"} in env
+    assert all(item.get("name") != "DATABASE_URL" for item in env)
+
+
+def test_kustomize_overlays_render_without_a_cluster():
+    kubectl = shutil.which("kubectl")
+    if not kubectl:
+        pytest.skip("kubectl is not installed")
+    root = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+    for overlay in ("infrastructure/kubernetes", "infrastructure/kubernetes/production"):
+        result = subprocess.run(
+            [kubectl, "kustomize", overlay],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+        assert result.returncode == 0, result.stderr
