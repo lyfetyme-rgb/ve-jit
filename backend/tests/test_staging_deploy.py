@@ -17,7 +17,7 @@ def _render_config():
     return yaml.safe_load((ROOT / "render.yaml").read_text(encoding="utf-8"))
 
 
-def test_render_blueprint_provisions_api_postgres_and_key_value():
+def test_render_blueprint_provisions_api_and_postgres():
     config = _render_config()
     services = {service["name"]: service for service in config["services"]}
     databases = {database["name"]: database for database in config["databases"]}
@@ -28,12 +28,12 @@ def test_render_blueprint_provisions_api_postgres_and_key_value():
     assert api["dockerfilePath"] == "./backend/Dockerfile"
     assert api["dockerContext"] == "."
     assert api["healthCheckPath"] == "/health/ready"
-    assert "vejit-staging-kv" in services
+    assert "vejit-staging-kv" not in services
     assert "vejit-staging-db" in databases
 
     env = {item["key"]: item for item in api["envVars"]}
     assert env["DATABASE_URL"]["fromDatabase"]["name"] == "vejit-staging-db"
-    assert env["REDIS_URL"]["fromService"]["name"] == "vejit-staging-kv"
+    assert env["REDIS_URL"]["sync"] is False
     assert env["SECRET_KEY"]["generateValue"] is True
     assert env["LOCAL_USERS_JSON"]["sync"] is False
     assert env["ALLOWED_ORIGINS"]["sync"] is False
