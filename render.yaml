@@ -1,8 +1,9 @@
 # Render Blueprint for the hosted staging API.
 #
 # The static dashboard/console is deployed separately to Vercel. This file
-# provisions only the long-running API plus its PostgreSQL and Redis-compatible
-# Key Value datastores.
+# provisions the long-running API and its PostgreSQL database. The API reuses
+# the workspace's existing free Key Value instance via a Dashboard-supplied
+# REDIS_URL, because Render allows only one free Key Value per workspace.
 #
 # The `free` plans keep initial setup cost-free but sleep after inactivity and
 # the free PostgreSQL instance is time-limited. Upgrade the web service to an
@@ -36,11 +37,10 @@ services:
         value: "5"
       - key: DATABASE_MAX_OVERFLOW
         value: "5"
+      # Reuse the workspace's existing free Key Value instance. A second free
+      # Key Value is not allowed, so the URL is supplied in the Dashboard.
       - key: REDIS_URL
-        fromService:
-          type: keyvalue
-          name: vejit-staging-kv
-          property: connectionString
+        sync: false
       - key: RATE_LIMIT_BACKEND
         value: redis
       - key: SECRET_KEY
@@ -64,13 +64,6 @@ services:
         value: INFO
       - key: PYTHONUNBUFFERED
         value: "1"
-
-  - type: keyvalue
-    name: vejit-staging-kv
-    plan: free
-    region: virginia
-    ipAllowList: []
-    maxmemoryPolicy: noeviction
 
 databases:
   - name: vejit-staging-db

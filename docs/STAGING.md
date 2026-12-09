@@ -30,13 +30,16 @@ environment. They run on store hardware from the released bundles.
 3. Render reads `render.yaml` and creates:
    - `vejit-staging-api` (Docker web service, `backend/Dockerfile`)
    - `vejit-staging-db` (PostgreSQL)
-   - `vejit-staging-kv` (Key Value / Redis-compatible)
-4. When prompted for the two `sync: false` values, set:
+   - It reuses the workspace's existing free Key Value instance; Render
+     allows only one free Key Value per workspace.
+4. When prompted for the three `sync: false` values, set:
    - `LOCAL_USERS_JSON` — one or more users generated with
      `tools/gen_local_user.py` (see below), as a JSON array.
    - `ALLOWED_ORIGINS` — the exact Vercel production origin, for example
      `https://vejit-staging.vercel.app`. If the Vercel project does not exist
      yet, enter a placeholder and update it in step 3.
+   - `REDIS_URL` — the internal URL of the existing Key Value instance, for
+     example `redis://red-xxxxxxxx:6379`.
 5. Apply the Blueprint and wait for the first deploy to become live.
 6. Copy the service URL, for example
    `https://vejit-staging-api.onrender.com`.
