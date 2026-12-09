@@ -47,9 +47,10 @@ services:
         generateValue: true
       - key: AUTH_MODE
         value: local
-      # Set these two in the Render Dashboard during Blueprint creation:
+      # Set these three in the Render Dashboard during Blueprint creation:
       # LOCAL_USERS_JSON = one or more entries from tools/gen_local_user.py
       # ALLOWED_ORIGINS  = the exact Vercel production origin
+      # REDIS_URL        = internal URL of the existing Key Value instance
       - key: LOCAL_USERS_JSON
         sync: false
       - key: ALLOWED_ORIGINS
