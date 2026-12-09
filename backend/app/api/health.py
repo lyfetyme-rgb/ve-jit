@@ -1,4 +1,7 @@
+import os
+
 from app.assurance.bengal import ThreatMode
+from app.config import settings
 from fastapi import APIRouter
 
 router = APIRouter(prefix="/health", tags=["health"])
@@ -10,6 +13,9 @@ def health():
 
     return {
         "status": "operational",
+        "version": settings.APP_VERSION,
+        "commit": os.environ.get("GIT_COMMIT")
+        or os.environ.get("RENDER_GIT_COMMIT", ""),
         "bengal": {
             "enabled": True,
             "method_version": "bengal-baa/v1",

@@ -1,8 +1,8 @@
 services:
   backend:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     container_name: vejit-backend
     ports:
       - "8000:8000"
@@ -11,7 +11,10 @@ services:
       - APP_VERSION=4.1.0
       - DEBUG=false
       - STORE_ID=store_001
-      - DATABASE_URL=sqlite:///./vejit.db
+      - DATABASE_URL=sqlite:////app/data/vejit.db
+      - AUDIT_LOG_PATH=/app/data/audit_logs/audit.log
+      - EDGE_SKILLS_ROOT=/app/skills
+      - RETAILER_CONFIG=/app/config/retailers.demo.json
       - REDIS_URL=redis://redis:6379/0
       - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
       - LOG_LEVEL=INFO
@@ -29,39 +32,45 @@ services:
     volumes:
       - ./frontend:/app/frontend:ro
       - ./skills:/app/skills:ro
-      - vejit_data:/app
+      - vejit_data:/app/data
 
   queue-worker:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     container_name: vejit-queue-worker
     command: ["python", "-m", "app.workers.queue_worker"]
     environment:
       - STORE_ID=store_001
-      - DATABASE_URL=sqlite:///./vejit.db
+      - DATABASE_URL=sqlite:////app/data/vejit.db
+      - AUDIT_LOG_PATH=/app/data/audit_logs/audit.log
       - REDIS_URL=redis://redis:6379/0
       - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
     depends_on:
       - redis
       - kafka
+    volumes:
+      - vejit_data:/app/data
     networks:
       - vejit-network
     restart: unless-stopped
 
   network-worker:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     container_name: vejit-network-worker
     command: ["python", "-m", "app.workers.network_worker"]
     environment:
       - STORE_ID=store_001
-      - DATABASE_URL=sqlite:///./vejit.db
+      - DATABASE_URL=sqlite:////app/data/vejit.db
+      - AUDIT_LOG_PATH=/app/data/audit_logs/audit.log
       - REDIS_URL=redis://redis:6379/0
       - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
     depends_on:
       - kafka
+    volumes:
+      - vejit_data:/app/data
     networks:
       - vejit-network
     restart: unless-stopped

@@ -3,8 +3,23 @@ from sqlalchemy.orm import sessionmaker, declarative_base
 from app.config import settings
 
 
-connect_args = {"check_same_thread": False} if settings.DATABASE_URL.startswith("sqlite") else {}
-engine = create_engine(settings.DATABASE_URL, pool_pre_ping=True, connect_args=connect_args)
+def normalize_database_url(url: str) -> str:
+    """Pin managed PostgreSQL URLs to the driver shipped in production.
+
+    SQLAlchemy 2.1 defaults ``postgresql://`` to psycopg 3, while the platform
+    ships ``psycopg2-binary`` (see requirements-postgres.txt). Render supplies a
+    plain ``postgresql://`` URL, so make the driver explicit instead of
+    depending on the SQLAlchemy version's default DBAPI.
+    """
+    for prefix in ("postgresql://", "postgres://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg2://" + url[len(prefix):]
+    return url
+
+
+database_url = normalize_database_url(settings.DATABASE_URL)
+connect_args = {"check_same_thread": False} if database_url.startswith("sqlite") else {}
+engine = create_engine(database_url, pool_pre_ping=True, connect_args=connect_args)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 

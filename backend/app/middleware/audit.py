@@ -1,4 +1,5 @@
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -9,9 +10,11 @@ from app.pci_guard import redact as pci_redact
 
 
 class AuditLogMiddleware(BaseHTTPMiddleware):
-    def __init__(self, app, log_path: str = "audit_logs/audit.log"):
+    def __init__(self, app, log_path: str | None = None):
         super().__init__(app)
-        self.log_path = Path(log_path)
+        self.log_path = Path(
+            log_path or os.environ.get("AUDIT_LOG_PATH", "audit_logs/audit.log")
+        )
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
 
     async def dispatch(self, request: Request, call_next):
