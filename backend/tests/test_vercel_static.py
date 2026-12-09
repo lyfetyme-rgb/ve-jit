@@ -55,3 +55,13 @@ def test_no_secrets_in_static_bundle():
             text = path.read_text(encoding="utf-8", errors="replace").lower()
             for forbidden in ("api_token=", "cloud_signer_token", "policy_signing_key=", "password="):
                 assert forbidden not in text, f"{path.name} must not contain secrets"
+
+
+def test_vercel_build_injects_public_api_origin():
+    config = json.loads((ROOT / "vercel.json").read_text(encoding="utf-8"))
+    assert config["buildCommand"] == "node scripts/vercel-inject-config.mjs"
+    script = (ROOT / "scripts" / "vercel-inject-config.mjs").read_text(encoding="utf-8")
+    assert "VEJIT_API_BASE" in script
+    assert "frontend/config.js" in script
+    assert "frontend/console/config.js" in script
+    assert "secrets" in script.lower()

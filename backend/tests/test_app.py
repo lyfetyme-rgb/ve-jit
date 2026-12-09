@@ -7,7 +7,10 @@ client = TestClient(app)
 def test_health():
     response = client.get("/health")
     assert response.status_code == 200
-    assert response.json()["status"] == "operational"
+    body = response.json()
+    assert body["status"] == "operational"
+    assert body["version"]
+    assert "commit" in body
 
 
 def test_queue():
