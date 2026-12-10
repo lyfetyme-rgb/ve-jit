@@ -142,13 +142,43 @@ Browser devtools should show no console errors and no failed API requests.
 
 ## Updating staging
 
-- Push to `main`: Render auto-deploys the API (`autoDeployTrigger: commit`).
-- The current Vercel project is not Git-connected. Redeploy the static UI with
-  the command in step 2 after frontend changes, or connect the repository in
-  Vercel **Project Settings → Git**.
+- Push to `main`: GitHub Actions runs `VE-JIT CI`; on success
+  `.github/workflows/deploy-staging.yml` triggers a Render deploy via the Render
+  API (requires repo secret `RENDER_API_KEY`, already configured). This is the
+  reliable deploy path because Render's native GitHub auto-deploy hook was not
+  observed on this service.
+- Static UI: `.github/workflows/deploy-staging-vercel.yml` can auto-deploy to
+  Vercel on the same trigger when repo secret `VERCEL_TOKEN` (scoped token) is
+  set; until then redeploy with the Vercel CLI command in step 2, or connect the
+  repository in Vercel **Project Settings → Git** (use the `lyfetyme-rgb` GitHub
+  account).
 - To change only the API origin, update `VEJIT_API_BASE` in Vercel and redeploy.
 - To change only the allowed UI origin, update `ALLOWED_ORIGINS` in Render and
   redeploy.
+
+## Demo credential rotation
+
+The staging demo password is not stored in the repository. To rotate:
+
+1. Generate a new password and matching `LOCAL_USERS_JSON` locally (PBKDF2-SHA256,
+   same format as `tools/gen_local_user.py`; role `system_admin`, tenants
+   `grocery_demo,hardware_demo,home_improvement_demo`, stores `GR-VA-042,HW-NC-017,HI-NC-DC1`).
+2. Render Dashboard ? `vejit-staging-api` ? Environment ? replace `LOCAL_USERS_JSON`.
+   Save (Render redeploys). The Render env-var write API requires a higher-scope
+   key, so use the dashboard.
+3. Verify login, then delete the local password/JSON files.
+
+## Before a customer demo (required)
+
+- **Upgrade Render plans.** The web service and Postgres are on `free` plans:
+  the web service sleeps after inactivity (cold-start delay) and free Postgres
+  expires after 30 days. In Render Dashboard upgrade `vejit-staging-api` to a
+  paid web instance and `vejit-staging-db` to a paid Postgres plan. After
+  upgrade, confirm `/health/ready` and run the smoke test.
+- **Confirm auto-deploy.** Push a change and confirm the `Deploy Staging API`
+  GitHub Action runs and Render shows a new live deploy.
+- **Rotate the demo password** (above) and confirm the Vercel origin is the only
+  value in `ALLOWED_ORIGINS`.
 
 ## Cost and demo limitations
 

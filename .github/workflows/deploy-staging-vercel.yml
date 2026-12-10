@@ -1,0 +1,47 @@
+name: Deploy Staging UI (Vercel)
+
+on:
+  workflow_run:
+    workflows: ["VE-JIT CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-vercel:
+    name: Deploy static UI to Vercel
+    runs-on: ubuntu-24.04
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install Vercel CLI
+        run: npm install --global vercel@latest
+      - name: Deploy to Vercel production
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_PROJECT: vejit-staging
+          VERCEL_SCOPE: flcommando81-5800
+          VEJIT_API_BASE: https://vejit-staging-api.onrender.com
+        run: |
+          set -euo pipefail
+          if [ -z "${VERCEL_TOKEN:-}" ]; then
+            echo "VERCEL_TOKEN secret is not set; skipping Vercel deploy."
+            echo "Add a scoped Vercel token as repo secret VERCEL_TOKEN to enable auto-deploy."
+            exit 0
+          fi
+          vercel deploy --prod --yes \
+            --project "$VERCEL_PROJECT" \
+            --scope "$VERCEL_SCOPE" \
+            --token "$VERCEL_TOKEN" \
+            --build-env "VEJIT_API_BASE=${VEJIT_API_BASE}"
