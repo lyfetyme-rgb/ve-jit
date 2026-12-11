@@ -7,9 +7,10 @@ executed by Operations after an explicit human approval.
 
 import json
 import uuid
+from datetime import date
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -25,7 +26,25 @@ from app.planes.governance import (
     approve_recommendation,
     get_recommendation,
 )
-from app.planes.models import CommerceOrder, ProductPrice, Recommendation, InventoryLedgerEntry
+from app.planes.intelligence import waste_summary
+from app.planes.models import (
+    CommerceOrder,
+    InventoryLedgerEntry,
+    InventoryLot,
+    ProductPrice,
+    Recommendation,
+    ShelfLifeRule,
+    WasteRecord,
+)
+from app.planes.operations import OperationsError, apply_stock_movement, record_waste
+from app.planes.shelf_life import (
+    create_lot,
+    expiration_risk,
+    list_lots,
+    lot_to_dict,
+    rule_to_dict,
+    upsert_rule,
+)
 from app.security.principal import (
     Principal,
     require_actor,
@@ -56,6 +75,47 @@ class SaleIn(BaseModel):
     client_order_id: Optional[str] = None
     member_number: Optional[str] = None
     payment_token: Optional[str] = None  # opaque PSP token, never a PAN
+
+
+class FreshnessWasteIn(BaseModel):
+    tenant_id: str
+    store_id: str
+    sku: str = Field(..., min_length=1)
+    quantity: int = Field(..., ge=1)
+    reason: str = Field(..., pattern="^(SPOILAGE|EXPIRED|DAMAGE|SHRINK|OTHER)$")
+    disposition: str = Field("DISCARDED", pattern="^(DISCARDED|DONATED|COMPOSTED|MARKDOWN_SOLD|RETURNED_TO_VENDOR)$")
+    estimated_cost: Optional[float] = Field(None, ge=0)
+    lot_id: Optional[int] = None
+    notes: Optional[str] = None
+    event_id: Optional[str] = Field(None, max_length=64)
+    actor: str = Field(..., min_length=1)
+
+
+class FreshnessLotIn(BaseModel):
+    tenant_id: str
+    store_id: str
+    sku: str = Field(..., min_length=1)
+    quantity: int = Field(..., ge=1)
+    actor: str = Field(..., min_length=1)
+    expiration_date: Optional[date] = None
+    lot_code: Optional[str] = Field(None, max_length=128)
+    unit_cost: Optional[float] = Field(None, ge=0)
+    source_ref: Optional[str] = Field(None, max_length=128)
+    allow_short_dated: bool = False
+
+
+class FreshnessRuleIn(BaseModel):
+    tenant_id: str
+    actor: str = Field(..., min_length=1)
+    store_id: Optional[str] = None
+    sku: Optional[str] = None
+    category: Optional[str] = None
+    shelf_life_days: int = Field(..., ge=1, le=3650)
+    min_remaining_at_receipt_days: int = Field(0, ge=0)
+    min_remaining_at_sale_days: int = Field(0, ge=0)
+    markdown_after_days: int = Field(2, ge=0)
+    track_lots: bool = True
+    active: bool = True
 
 
 def _store(db: Session, tenant_id: str, store_id: str) -> ConsoleStore:
@@ -103,6 +163,7 @@ def inventory(
             {
                 "sku": i.sku, "name": i.name, "on_hand": i.quantity,
                 "reorder_point": i.reorder_point, "unit_cost": i.unit_cost,
+                "category": i.category,
                 "status": "OUT" if i.quantity <= 0 else "LOW" if i.quantity <= i.reorder_point else "OK",
             }
             for i in items
@@ -251,8 +312,9 @@ def sale(
             member_number=payload.member_number,
             client_order_id=payload.client_order_id,
             lines=[line.model_dump() for line in payload.lines],
+            tenant_id=payload.tenant_id,
         )
-    except CommerceError as exc:
+    except (CommerceError, OperationsError) as exc:
         db.rollback()
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
     return {
@@ -261,6 +323,208 @@ def sale(
         "total": order.total,
         "authorization": authorization,
         "created": created,
+    }
+
+
+@router.get("/freshness")
+def freshness(
+    tenant_id: str,
+    store_id: str,
+    days: int = Query(14, ge=1, le=365),
+    waste_days: int = Query(30, ge=1, le=365),
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(require_permission("read:console")),
+):
+    """Expiration risk, shelf-life rules and recent waste for one store.
+
+    This view is read-only Intelligence-style analysis. Any disposal or
+    markdown must be posted to the Operations endpoints below.
+    """
+    require_store(principal, tenant_id, store_id)
+    _store(db, tenant_id, store_id)
+    prefix = get_sku_prefix(db, tenant_id)
+
+    risk = expiration_risk(db, tenant_id=tenant_id, store_id=store_id, days=days)
+    items = db.query(InventoryItem).filter(InventoryItem.sku.like(prefix + "%")).all()
+    rules = (
+        db.query(ShelfLifeRule)
+        .filter(
+            ShelfLifeRule.tenant_id == tenant_id,
+            ShelfLifeRule.active.is_(True),
+            (ShelfLifeRule.store_id == store_id) | (ShelfLifeRule.store_id.is_(None)),
+        )
+        .order_by(ShelfLifeRule.id.asc())
+        .all()
+    )
+    waste = waste_summary(db, store_id, days=waste_days)
+    recent = (
+        db.query(WasteRecord)
+        .filter(WasteRecord.store_id == store_id)
+        .order_by(WasteRecord.id.desc())
+        .limit(20)
+        .all()
+    )
+    return {
+        **risk,
+        "rules": [rule_to_dict(rule) for rule in rules],
+        "categories": sorted({item.category for item in items if item.category}),
+        "waste": {
+            "window_days": waste["window_days"],
+            "total_units_lost": waste["total_units_lost"],
+            "total_estimated_cost": waste["total_estimated_cost"],
+            "expired_units": waste["expired_units"],
+            "expired_estimated_cost": waste["expired_estimated_cost"],
+            "lot_linked_units": waste["lot_linked_units"],
+            "by_reason": waste["by_reason"],
+            "by_disposition": waste["by_disposition"],
+            "top_waste_skus": waste["top_waste_skus"],
+            "recent": [_waste_json(row) for row in recent],
+            "note": waste["note"],
+        },
+    }
+
+
+@router.get("/freshness/lots")
+def freshness_lots(
+    tenant_id: str,
+    store_id: str,
+    sku: Optional[str] = None,
+    include_empty: bool = False,
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(require_permission("read:console")),
+):
+    require_store(principal, tenant_id, store_id)
+    _store(db, tenant_id, store_id)
+    rows = list_lots(
+        db, tenant_id=tenant_id, store_id=store_id, sku=sku, include_empty=include_empty
+    )
+    return {"store_id": store_id, "lots": [lot_to_dict(row) for row in rows]}
+
+
+@router.post("/freshness/waste", status_code=201)
+def log_freshness_waste(
+    payload: FreshnessWasteIn,
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(require_permission("recommendation:execute")),
+):
+    """Log waste against a specific lot, or let FEFO clear the oldest batches."""
+    require_store(principal, payload.tenant_id, payload.store_id)
+    _store(db, payload.tenant_id, payload.store_id)
+    require_actor(principal, payload.actor)
+    try:
+        record = record_waste(
+            db,
+            sku=payload.sku,
+            store_id=payload.store_id,
+            quantity=payload.quantity,
+            reason=payload.reason,
+            recorded_by=principal.subject,
+            estimated_cost=payload.estimated_cost,
+            lot_id=payload.lot_id,
+            disposition=payload.disposition,
+            notes=payload.notes,
+            event_id=payload.event_id,
+            tenant_id=payload.tenant_id,
+        )
+    except OperationsError as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+    return _waste_json(record)
+
+
+@router.post("/freshness/lots", status_code=201)
+def receive_freshness_lot(
+    payload: FreshnessLotIn,
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(require_permission("recommendation:execute")),
+):
+    """Receive a dated batch. Adds stock and writes both ledgers."""
+    require_store(principal, payload.tenant_id, payload.store_id)
+    _store(db, payload.tenant_id, payload.store_id)
+    require_actor(principal, payload.actor)
+    try:
+        lot = create_lot(
+            db,
+            tenant_id=payload.tenant_id,
+            store_id=payload.store_id,
+            sku=payload.sku,
+            quantity=payload.quantity,
+            expiration_date=payload.expiration_date,
+            lot_code=payload.lot_code,
+            unit_cost=payload.unit_cost or 0.0,
+            source_ref=payload.source_ref,
+            actor=principal.subject,
+            allow_short_dated=payload.allow_short_dated,
+        )
+        apply_stock_movement(
+            db,
+            sku=payload.sku,
+            store_id=payload.store_id,
+            delta=payload.quantity,
+            reason="RECEIPT",
+            actor=principal.subject,
+            ref=payload.source_ref or lot.lot_code,
+        )
+        db.commit()
+        db.refresh(lot)
+    except OperationsError as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+    return lot_to_dict(lot)
+
+
+@router.post("/freshness/rules", status_code=201)
+def save_freshness_rule(
+    payload: FreshnessRuleIn,
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(require_permission("admin:*")),
+):
+    """Create or replace a chain-wide, store, category or SKU rule."""
+    if payload.store_id:
+        require_store(principal, payload.tenant_id, payload.store_id)
+        _store(db, payload.tenant_id, payload.store_id)
+    else:
+        require_tenant(principal, payload.tenant_id)
+    require_actor(principal, payload.actor)
+    try:
+        rule = upsert_rule(
+            db,
+            tenant_id=payload.tenant_id,
+            store_id=payload.store_id,
+            sku=payload.sku,
+            category=payload.category,
+            shelf_life_days=payload.shelf_life_days,
+            min_remaining_at_receipt_days=payload.min_remaining_at_receipt_days,
+            min_remaining_at_sale_days=payload.min_remaining_at_sale_days,
+            markdown_after_days=payload.markdown_after_days,
+            track_lots=payload.track_lots,
+            active=payload.active,
+        )
+        db.commit()
+        db.refresh(rule)
+    except OperationsError as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+    return rule_to_dict(rule)
+
+
+def _waste_json(w: WasteRecord) -> dict:
+    return {
+        "id": w.id,
+        "sku": w.sku,
+        "store_id": w.store_id,
+        "quantity": w.quantity,
+        "unit": w.unit,
+        "reason": w.reason,
+        "disposition": w.disposition,
+        "estimated_cost": w.estimated_cost,
+        "lot_id": w.lot_id,
+        "lot_code": w.lot_code,
+        "expiration_date": w.expiration_date.isoformat() if w.expiration_date else None,
+        "notes": w.notes,
+        "event_id": w.event_id,
+        "recorded_by": w.recorded_by,
+        "created_at": w.created_at.isoformat() if w.created_at else None,
     }
 
 

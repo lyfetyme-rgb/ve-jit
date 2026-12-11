@@ -54,9 +54,14 @@ Each retailer entry:
     { "store_id": "MC-001", "name": "Main Store", "location": "Anywhere, US",
       "architecture": "amd64", "channel": "store" }
   ],
+  "shelf_life_rules": [
+    { "category": "dairy", "shelf_life_days": 14,
+      "min_remaining_at_receipt_days": 5, "markdown_after_days": 3 }
+  ],
   "catalog": [
     { "sku": "MC-100", "name": "Example Item", "price": 4.99,
-      "quantity": 40, "reorder_point": 10 }
+      "quantity": 40, "reorder_point": 10,
+      "category": "dairy", "shelf_life_days": 14 }
   ]
 }
 ```
@@ -87,6 +92,10 @@ record, so no code map needs editing.
 | Switch tenant/store | UI dropdowns | Every route validates the tenant→store relationship and the token scopes; cross-tenant reads return 403/404 |
 | View KPIs + posture | `GET /api/v1/console/overview` | Reads only; includes PCI scope and BENGAL metadata |
 | View stock | `GET /api/v1/console/inventory` | Scoped to the tenant's SKU namespace |
+| View freshness risk | `GET /api/v1/console/freshness` | Read-only expiration buckets, rules and waste summary |
+| Receive a dated lot | `POST /api/v1/console/freshness/lots` | Operations action; posts RECEIPT to inventory + lot ledgers |
+| Log waste | `POST /api/v1/console/freshness/waste` | Operations action; optional lot, disposition and offline `event_id` |
+| Save a shelf-life rule | `POST /api/v1/console/freshness/rules` | Admin-scoped configuration; chain, store, category or SKU |
 | Post a POS sale | `POST /api/v1/console/orders` | Commerce `place_order`; cardholder data rejected with 422 before parsing |
 | Approve a recommendation | `POST /api/v1/console/recommendations/{uid}/approve` | Actor bound to token; role `store_manager`+ required |
 | Execute a recommendation | `POST /api/v1/console/recommendations/{uid}/execute` | Reuses Operations executor; hard safety gates fail closed; 409 before approval |
@@ -115,7 +124,8 @@ cd backend
 
 Covers: three verticals present, idempotent load, tenant-scoped reads,
 cross-tenant rejection, UI mount, full propose→approve→execute→audit flow
-including the pre-approval 409 gate, and PCI rejection of card data.
+including the pre-approval 409 gate, freshness/waste flows
+(`tests/test_shelf_life.py`), and PCI rejection of card data.
 
 ## Static / Vercel hosting
 

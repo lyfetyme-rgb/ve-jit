@@ -22,7 +22,7 @@ async function json(path, options) {
   return body;
 }
 
-const state = { tenants: [], stores: [], tenantId: '', storeId: '', actor: 'store-manager', view: 'overview' };
+const state = { tenants: [], stores: [], tenantId: '', storeId: '', actor: 'store-manager', view: 'overview', freshness: null };
 const $ = (id) => document.getElementById(id);
 
 async function boot() {
@@ -68,8 +68,16 @@ function wire() {
     state.view = tab.dataset.view;
     $('view-' + state.view).classList.add('active');
     if (state.view === 'sales') loadOrders();
+    if (state.view === 'freshness') loadFreshness();
   }));
   $('refreshInventory').addEventListener('click', loadInventory);
+  $('refreshFreshness').addEventListener('click', loadFreshness);
+  $('wasteForm').addEventListener('submit', submitWaste);
+  $('ruleForm').addEventListener('submit', submitRule);
+  $('wasteLot').addEventListener('change', (e) => {
+    const option = e.target.selectedOptions[0];
+    if (option && option.dataset.sku) $('wasteSku').value = option.dataset.sku;
+  });
   $('refreshRecs').addEventListener('click', loadRecommendations);
   $('refreshAudit').addEventListener('click', loadAudit);
   $('addLine').addEventListener('click', addSaleLine);
@@ -77,7 +85,7 @@ function wire() {
 }
 
 async function refreshAll() {
-  await Promise.all([loadOverview(), loadInventory(), loadRecommendations(), loadAudit(), loadContext()]);
+  await Promise.all([loadOverview(), loadInventory(), loadRecommendations(), loadAudit(), loadContext(), loadFreshness()]);
 }
 
 function scoped() { return `tenant_id=${encodeURIComponent(state.tenantId)}&store_id=${encodeURIComponent(state.storeId)}`; }
@@ -95,6 +103,115 @@ async function loadInventory() {
   const d = await json('/api/v1/console/inventory?' + scoped());
   const tbody = $('inventoryTable').querySelector('tbody');
   tbody.innerHTML = d.items.map(i => `<tr><td>${i.sku}</td><td>${i.name}</td><td>${i.on_hand}</td><td>${i.reorder_point}</td><td><span class="pill ${i.status.toLowerCase()}">${i.status}</span></td></tr>`).join('') || '<tr><td colspan="5">No items</td></tr>';
+}
+
+function money(value) {
+  return '$' + Number(value || 0).toFixed(2);
+}
+
+async function loadFreshness() {
+  try {
+    const d = await json('/api/v1/console/freshness?' + scoped());
+    state.freshness = d;
+    const s = d.summary;
+    $('freshKpis').innerHTML = [
+      ['At-risk value', money(s.at_risk_value)],
+      ['Expired units', s.expired_units],
+      ['Critical (≤2d) units', s.critical_units],
+      ['Waste cost (30d)', money(d.waste.total_estimated_cost)],
+      ['Lots tracked', s.lots],
+    ].map(([label, value]) => `<div class="kpi"><span>${label}</span><strong>${value}</strong></div>`).join('');
+
+    const tbody = $('freshnessTable').querySelector('tbody');
+    tbody.innerHTML = d.lots.map(l => `<tr>
+      <td>${l.sku}</td><td>${l.lot_code}</td><td>${l.quantity_remaining}</td><td>${money(l.value)}</td>
+      <td>${l.expiration_date}</td><td>${l.days_to_expiry}</td>
+      <td><span class="pill ${l.bucket}">${l.suggested_action}</span></td>
+      <td><button class="secondary" data-log-lot="${l.lot_id}" data-sku="${l.sku}" data-qty="${l.quantity_remaining}">Log</button></td>
+    </tr>`).join('') || '<tr><td colspan="8">No lots in this window.</td></tr>';
+
+    $('wasteLot').innerHTML = '<option value="">Auto — oldest lot first</option>' + d.lots.map(l =>
+      `<option value="${l.lot_id}" data-sku="${l.sku}">${l.lot_code} · ${l.sku} · ${l.quantity_remaining} left</option>`
+    ).join('');
+
+    $('wasteSummary').innerHTML = Object.entries(d.waste.by_reason).map(([reason, row]) =>
+      `<div class="kv"><span>${reason}</span><strong>${row.units} units · ${money(row.estimated_cost)}</strong></div>`
+    ).join('') || '<p class="muted">No waste logged in the last 30 days.</p>';
+
+    $('ruleList').innerHTML = d.rules.map(r => {
+      const target = r.sku ? `SKU ${r.sku}` : r.category ? `Category ${r.category}` : 'Default';
+      const scope = r.store_id ? `Store ${r.store_id}` : 'Chain-wide';
+      return `<div class="rec"><strong>${target}</strong> <span class="pill ok">${scope}</span>
+        <p class="muted">${r.shelf_life_days}d shelf life · receipt ≥ ${r.min_remaining_at_receipt_days}d · sale ≥ ${r.min_remaining_at_sale_days}d · markdown after ${r.markdown_after_days}d · ${r.track_lots ? 'lots on' : 'lots off'}</p></div>`;
+    }).join('') || '<p class="muted">No rules yet. Add one to start tracking expiration risk.</p>';
+
+    tbody.querySelectorAll('[data-log-lot]').forEach(button => button.addEventListener('click', () => {
+      $('wasteLot').value = button.dataset.logLot;
+      $('wasteSku').value = button.dataset.sku;
+      $('wasteQty').value = button.dataset.qty;
+      $('wasteNotes').focus();
+    }));
+  } catch (err) {
+    // A static frontend can deploy before the API. Degrade this tab only,
+    // rather than failing the whole console boot.
+    $('freshKpis').innerHTML = `<p class="error">Freshness unavailable: ${String(err.message || err)}</p>`;
+  }
+}
+
+async function submitWaste(event) {
+  event.preventDefault();
+  const lotId = $('wasteLot').value;
+  const body = {
+    tenant_id: state.tenantId,
+    store_id: state.storeId,
+    sku: $('wasteSku').value.trim(),
+    quantity: parseInt($('wasteQty').value, 10),
+    reason: $('wasteReason').value,
+    disposition: $('wasteDisposition').value,
+    notes: $('wasteNotes').value.trim() || null,
+    event_id: 'console-waste-' + Date.now() + '-' + Math.random().toString(16).slice(2, 8),
+    actor: state.actor,
+  };
+  if (lotId) body.lot_id = parseInt(lotId, 10);
+  if (!body.sku || !body.quantity) { $('wasteResult').textContent = 'SKU and quantity are required.'; return; }
+  try {
+    const d = await json('/api/v1/console/freshness/waste', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    });
+    $('wasteResult').textContent = JSON.stringify(d, null, 2);
+    $('wasteQty').value = 1;
+    $('wasteNotes').value = '';
+    await Promise.all([loadFreshness(), loadInventory(), loadOverview(), loadAudit()]);
+  } catch (err) {
+    $('wasteResult').textContent = String(err.message || err);
+  }
+}
+
+async function submitRule(event) {
+  event.preventDefault();
+  const targetType = $('ruleTargetType').value;
+  const target = $('ruleTarget').value.trim();
+  if (!target) { $('ruleResult').textContent = 'Enter a category or SKU.'; return; }
+  const body = {
+    tenant_id: state.tenantId,
+    actor: state.actor,
+    store_id: $('ruleScope').value === 'store' ? state.storeId : null,
+    shelf_life_days: parseInt($('ruleDays').value, 10),
+    min_remaining_at_receipt_days: parseInt($('ruleReceipt').value, 10),
+    min_remaining_at_sale_days: parseInt($('ruleSale').value, 10),
+    markdown_after_days: parseInt($('ruleMarkdown').value, 10),
+    track_lots: $('ruleTrackLots').checked,
+  };
+  body[targetType] = target;
+  try {
+    const d = await json('/api/v1/console/freshness/rules', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    });
+    $('ruleResult').textContent = JSON.stringify(d, null, 2);
+    await loadFreshness();
+  } catch (err) {
+    $('ruleResult').textContent = String(err.message || err);
+  }
 }
 
 async function loadRecommendations() {
