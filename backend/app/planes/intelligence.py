@@ -223,19 +223,31 @@ def waste_summary(db: Session, store_id: str, days: int = 30) -> dict:
     rows = db.query(WasteRecord).filter(WasteRecord.created_at >= cutoff).all()
     by_reason: dict[str, dict] = {}
     by_sku: dict[str, dict] = {}
+    by_disposition: dict[str, dict] = {}
     total_cost = 0.0
     total_units = 0
+    expired_units = 0
+    expired_cost = 0.0
+    lot_linked_units = 0
     for row in rows:
         if row.store_id != store_id:
             continue
         total_cost += float(row.estimated_cost)
         total_units += int(row.quantity)
+        if row.reason == "EXPIRED":
+            expired_units += int(row.quantity)
+            expired_cost += float(row.estimated_cost)
+        if row.lot_id is not None:
+            lot_linked_units += int(row.quantity)
         r = by_reason.setdefault(row.reason, {"units": 0, "estimated_cost": 0.0})
         r["units"] += row.quantity
         r["estimated_cost"] = round(r["estimated_cost"] + float(row.estimated_cost), 2)
         s = by_sku.setdefault(row.sku, {"units": 0, "estimated_cost": 0.0})
         s["units"] += row.quantity
         s["estimated_cost"] = round(s["estimated_cost"] + float(row.estimated_cost), 2)
+        d = by_disposition.setdefault(row.disposition or "DISCARDED", {"units": 0, "estimated_cost": 0.0})
+        d["units"] += row.quantity
+        d["estimated_cost"] = round(d["estimated_cost"] + float(row.estimated_cost), 2)
 
     top_skus = sorted(
         ({"sku": sku, **data} for sku, data in by_sku.items()),
@@ -258,7 +270,11 @@ def waste_summary(db: Session, store_id: str, days: int = 30) -> dict:
         "window_days": days,
         "total_units_lost": total_units,
         "total_estimated_cost": round(total_cost, 2),
+        "expired_units": expired_units,
+        "expired_estimated_cost": round(expired_cost, 2),
+        "lot_linked_units": lot_linked_units,
         "by_reason": by_reason,
+        "by_disposition": by_disposition,
         "top_waste_skus": top_skus,
         "dead_stock_watch": dead_stock[:10],
         "note": "Intelligence output only; Operations records waste events and any resulting actions.",

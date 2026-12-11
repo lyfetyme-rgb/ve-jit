@@ -9,6 +9,7 @@ Forward-only, numbered SQL migrations. Applied by `python infrastructure/migrati
 | `0001_append_only_triggers.sqlite.sql` | INSERT-only triggers for event store + audit ledger tables |
 | `0001_append_only_triggers.postgres.sql` | PostgreSQL variant of 0001 (reserved slot; applied only with `--driver pg`) |
 | `0002_cloud_reconciliation.sqlite.sql` | Cloud watermark / dedup / quarantine / inventory projection tables |
+| `0003_shelf_life_lots.sqlite.sql` | Shelf-life rules, dated inventory lots, and lot movement ledger |
 
 Rules:
 - Never edit an applied migration — add a new numbered file instead.

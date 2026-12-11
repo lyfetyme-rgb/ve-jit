@@ -7,7 +7,7 @@ tables are never altered by this module.
 
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Float, Integer, String, Text
+from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Float, Integer, String, Text, UniqueConstraint
 from sqlalchemy.sql import func
 
 from app.db.database import Base
@@ -188,6 +188,79 @@ class VendorMessage(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
+class ShelfLifeRule(Base):
+    """Configurable shelf-life policy for a tenant, store, category or SKU.
+
+    Resolution order is most-specific-first: SKU beats category, and a
+    store-specific rule beats a chain-wide rule. A tenant can therefore set a
+    chain default, override a category in one store, and override a single SKU
+    without duplicating every product.
+    """
+
+    __tablename__ = "shelf_life_rules"
+
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(String(64), index=True, nullable=False)
+    store_id = Column(String(64), nullable=True, index=True)  # NULL = chain-wide
+    sku = Column(String(100), nullable=True, index=True)  # NULL = category/default
+    category = Column(String(64), nullable=True, index=True)  # dairy | produce | frozen | ...
+    shelf_life_days = Column(Integer, nullable=False)
+    min_remaining_at_receipt_days = Column(Integer, nullable=False, default=0)
+    min_remaining_at_sale_days = Column(Integer, nullable=False, default=0)
+    markdown_after_days = Column(Integer, nullable=False, default=2)
+    track_lots = Column(Boolean, nullable=False, default=True)
+    active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class InventoryLot(Base):
+    """A received batch with its own expiry date and remaining quantity.
+
+    Lots are the source of truth for FEFO. The aggregate
+    `inventory_items.quantity` remains the fast operational view; every lot
+    change is also written to `lot_movements` for traceability.
+    """
+
+    __tablename__ = "inventory_lots"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "store_id", "sku", "lot_code", name="uq_inventory_lot_code"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(String(64), index=True, nullable=True)
+    store_id = Column(String(64), index=True, nullable=False)
+    sku = Column(String(100), index=True, nullable=False)
+    lot_code = Column(String(128), nullable=False)
+    quantity_received = Column(Integer, nullable=False, default=0)
+    quantity_remaining = Column(Integer, nullable=False, default=0)
+    unit_cost = Column(Float, nullable=False, default=0.0)
+    received_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    expiration_date = Column(Date, nullable=True, index=True)
+    status = Column(String(32), nullable=False, default="ACTIVE", index=True)  # ACTIVE|QUARANTINED|EXPIRED|DISPOSED
+    source_ref = Column(String(128), nullable=True, index=True)
+    version = Column(Integer, nullable=False, server_default="1", default=1)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class LotMovement(Base):
+    """Append-only detail ledger for lot-level quantity changes."""
+
+    __tablename__ = "lot_movements"
+
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(String(64), nullable=True, index=True)
+    store_id = Column(String(64), nullable=False, index=True)
+    sku = Column(String(100), nullable=False, index=True)
+    lot_id = Column(Integer, nullable=False, index=True)
+    lot_code = Column(String(128), nullable=False)
+    delta = Column(Integer, nullable=False)
+    reason = Column(String(32), nullable=False, index=True)  # RECEIPT|SALE|WASTE|ADJUSTMENT|TRANSFER_IN|TRANSFER_OUT
+    ref = Column(String(128), nullable=True, index=True)
+    actor = Column(String(255), nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
 class WasteRecord(Base):
     __tablename__ = "waste_records"
 
@@ -197,7 +270,13 @@ class WasteRecord(Base):
     quantity = Column(Integer, nullable=False)
     unit = Column(String(32), nullable=False, default="unit")
     reason = Column(String(32), index=True, nullable=False)  # SPOILAGE|EXPIRED|DAMAGE|SHRINK|OTHER
+    disposition = Column(String(32), nullable=False, default="DISCARDED")  # DISCARDED|DONATED|COMPOSTED|MARKDOWN_SOLD|RETURNED_TO_VENDOR
     estimated_cost = Column(Float, nullable=False, default=0.0)
+    lot_id = Column(Integer, nullable=True, index=True)
+    lot_code = Column(String(128), nullable=True)
+    expiration_date = Column(Date, nullable=True)
+    notes = Column(Text, nullable=True)
+    event_id = Column(String(64), nullable=True, index=True)  # idempotency key for offline logging
     recorded_by = Column(String(255), nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 

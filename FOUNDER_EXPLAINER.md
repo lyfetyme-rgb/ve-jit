@@ -19,12 +19,15 @@ the register to the supplier.
 - A customer buys something. **Commerce** records the sale and the receipt.
 - The sale lowers the stock count, and the change is written into an
   append-only inventory ledger.
+- If the item has a date, the sale also uses the **soonest-expiring batch
+  first**, so older stock leaves before it spoils.
 - **Intelligence** watches the numbers and says, "This item is getting low —
-  consider ordering more." It cannot place the order itself.
+  consider ordering more," or "these batches are close to expiry — mark them
+  down or pull them." It cannot place the order or dispose of stock itself.
 - A manager approves the recommendation. **Operations** then creates the
-  purchase order with the supplier.
-- Every step leaves a record: the sale, the stock movement, the approval, the
-  order, and the person behind each one.
+  purchase order with the supplier, or records the markdown/waste action.
+- Every step leaves a record: the sale, the stock movement, the batch, the
+  approval, the order, and the person behind each one.
 
 That is the whole loop. The rest of this document explains the pieces.
 
@@ -38,8 +41,8 @@ into action.
 | Plane | In plain English | What it owns |
 |---|---|---|
 | **Commerce** | The customer's side of the counter | Sales, prices, promotions, loyalty, receipts, cancellations |
-| **Operations** | The physical side of the store | Stock counts, purchasing, receiving, replenishment, transfers |
-| **Intelligence** | The analyst in the back office | Forecasts, low-stock alerts, anomaly detection, recommendations |
+| **Operations** | The physical side of the store | Stock counts, purchasing, receiving, replenishment, transfers, shelf-life rules, dated batches, waste |
+| **Intelligence** | The analyst in the back office | Forecasts, low-stock alerts, expiration risk, anomaly detection, recommendations |
 
 The rule that connects them never changes:
 
@@ -69,11 +72,12 @@ the system recognizes the repeat and records the sale **once**, not twice.
 ### Step 2 — The stock count drops
 
 Selling two gallons tells Operations to remove two units from that store's
-on-hand count. That is not just a number changing: the system appends a ledger
-row that says, in effect,
+on-hand count. If those gallons came in as dated batches, the system takes them
+from the batch that expires first — first-expired, first-out. That is not just a
+number changing: the system appends a ledger row that says, in effect,
 
 > "2 units of milk left the store, because of a sale, on this date, recorded
-> against this order."
+> against this order and these batches."
 
 The on-hand figure is the current balance. The ledger is the history. You can
 reconstruct how every unit arrived or left — sales, deliveries, returns,
@@ -146,7 +150,60 @@ Recommendation (PROPOSED)  ──►  Manager approves (APPROVED)
 
 ---
 
-## 4. Each store sees only its own business
+## 4. Freshness: sell it before you lose it
+
+Milk, bread, eggs, meat, and produce do not just run out. They expire. VE-JIT
+now tracks that separately from the stock count, because "we have 40 gallons"
+is not useful if 12 of them go out of date tomorrow.
+
+**Every delivery can be recorded as a batch.** A batch has a lot code, an
+expiration date, a quantity, and a cost. The store's total on-hand count stays
+the fast number on the shelf; the batch detail is how the system knows which
+units are oldest.
+
+**Rules decide what "too close" means.** You can set a rule for the whole
+chain, one store, a category (dairy, bakery, meat), or a single item. A rule
+sets:
+
+- how many days the product should last when it arrives;
+- the minimum days remaining you will accept at receipt;
+- the minimum days remaining you want when it is sold;
+- when it should be marked down; and
+- whether batches are tracked at all.
+
+More specific rules win. A dairy rule can cover the chain, a store can tighten
+it, and one short-life item can have its own rule.
+
+**Sales use the oldest batch first.** This is called FEFO — first-expired,
+first-out. The register does not have to think about it; Operations picks the
+soonest-expiring usable batch. Expired stock is never sold.
+
+**Waste is a first-class record, not a memo.** When something is spoiled,
+expired, damaged, or unsellable, a worker logs the item, quantity, reason,
+disposition (discarded, donated, composted, marked down, returned), the batch,
+and the cost. The record posts to the inventory ledger and the batch ledger, so
+the count and the history agree. If the store is offline, the log carries an
+event ID; replaying it later does not double-count the loss.
+
+**Intelligence shows the risk; Operations does the work.** The Freshness screen
+shows expired units, batches expiring in the next few days, and the dollar value
+at risk. Intelligence can suggest "mark this down" or "pull this batch." It
+cannot change a price or throw anything away. A person records the action, and
+the system keeps the trail.
+
+Why this matters to an owner:
+
+- less shrink from stock that quietly expires in the back room;
+- a clear answer to "what do we have, and how fresh is it?";
+- markdown decisions based on dates and value, not guesswork;
+- a batch history that helps with recalls and supplier claims; and
+- waste numbers you can actually act on, by reason and by item.
+
+It is also a practical step toward the traceability expectations that are
+coming for food retailers. It is not a compliance certificate — but it makes
+the data real.
+
+## 5. Each store sees only its own business
 
 A retailer can run several companies ("tenants") and several stores. Every
 login carries a verified identity that names the tenants and stores it may
@@ -163,7 +220,7 @@ so the same build can serve different businesses.
 
 ---
 
-## 5. Why part of it lives in the store and part in the cloud
+## 6. Why part of it lives in the store and part in the cloud
 
 VE-JIT is deliberately split between the store and the cloud.
 
@@ -206,30 +263,33 @@ scope.
 
 ---
 
-## 6. What this means for you as the owner
+## 7. What this means for you as the owner
 
 - **Fewer empty shelves.** Low-stock warnings arrive before the shelf is bare,
   based on your reorder points and actual sales speed.
+- **Less expired stock.** Dated batches, FEFO sales, and an at-risk dollar view
+  make freshness visible before it becomes shrink.
 - **No mystery shrink.** Every unit that moves has a ledger entry with a reason
-  and a reference.
+  and a reference; waste also records the batch, disposition and cost.
 - **Automation with a brake.** The system does the watching and the paperwork;
-  a person still approves spending.
-- **Accountability by default.** Approvals, executions, and purchase orders are
-  tied to named users and kept in the audit trail.
+  a person still approves spending and records disposal.
+- **Accountability by default.** Approvals, executions, purchase orders and
+  waste actions are tied to named users and kept in the audit trail.
 - **Resilience.** The store keeps operating during connectivity problems, then
-  reconciles cleanly.
+  reconciles cleanly; offline waste logs are idempotent.
 - **One system, many stores.** Shared logic and reporting, with each store's
   data kept in its own lane.
 
 ---
 
-## 7. What is live today — and what it is not
+## 8. What is live today — and what it is not
 
 The current hosted environment is a **staging demo**, not a production
 certification. It runs the real API, database, and console, and it supports the
 full loop described above: sign in, switch tenant/store, make a POS sale, watch
 stock change, review a recommendation, approve it, execute it into a purchase
-order, and inspect the ledger.
+order, and inspect the ledger. The Freshness screen adds shelf-life rules,
+dated lots, expiration-risk buckets, and lot-linked waste logging.
 
 A few honest limits:
 
@@ -243,11 +303,11 @@ Demo access details are provided separately and kept out of this repository.
 
 ---
 
-## 8. Where to read more
+## 9. Where to read more
 
 - `docs/THREE_PLANES.md` — the responsibilities and the approval lifecycle.
 - `docs/EDGE_ARCHITECTURE.md` — the in-store runtime and offline behavior.
-- `docs/STORE_CONSOLE.md` — what the console screens do.
+- `docs/STORE_CONSOLE.md` — what the console screens do, including Freshness.
 - `docs/STAGING.md` — the hosted demo, endpoints, and operations runbook.
 
 The short version to remember: **Commerce sells it, Operations moves it,

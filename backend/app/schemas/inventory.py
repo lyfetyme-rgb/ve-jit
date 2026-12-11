@@ -7,6 +7,7 @@ class InventoryCreate(BaseModel):
     quantity: int = 0
     reorder_point: int = 10
     unit_cost: float = 0.0
+    category: str | None = None
 
 
 class InventoryUpdate(BaseModel):
@@ -20,5 +21,6 @@ class InventoryRead(BaseModel):
     quantity: int
     reorder_point: int
     unit_cost: float
+    category: str | None = None
 
     model_config = {"from_attributes": True}

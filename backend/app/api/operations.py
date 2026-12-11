@@ -13,7 +13,7 @@ Stock changes are posted to the append-only inventory ledger; the cached
 """
 
 import json
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -30,8 +30,10 @@ from app.planes.governance import (
 )
 from app.planes.models import (
     InventoryLedgerEntry,
+    InventoryLot,
     PurchaseOrder,
     PurchaseOrderLine,
+    ShelfLifeRule,
     Supplier,
     TransferOrder,
     VendorMessage,
@@ -46,6 +48,13 @@ from app.planes.operations import (
     ledger_to_dict,
     next_ref,
     record_waste,
+)
+from app.planes.shelf_life import (
+    expiration_risk,
+    list_lots,
+    lot_to_dict,
+    rule_to_dict,
+    upsert_rule,
 )
 from app.edge.continuity import ContinuityError, require_action_allowed
 from app.edge.policy import PolicyGateClosed, require_safety_gates
@@ -81,9 +90,41 @@ class WasteIn(BaseModel):
     sku: str = Field(..., min_length=1)
     quantity: int = Field(..., ge=1)
     reason: str = Field(..., pattern="^(SPOILAGE|EXPIRED|DAMAGE|SHRINK|OTHER)$")
-    estimated_cost: float = Field(0.0, ge=0)
+    estimated_cost: Optional[float] = Field(None, ge=0)
     unit: str = "unit"
     actor: str = Field(..., min_length=1)
+    store_id: Optional[str] = None
+    lot_id: Optional[int] = None
+    disposition: str = Field("DISCARDED", pattern="^(DISCARDED|DONATED|COMPOSTED|MARKDOWN_SOLD|RETURNED_TO_VENDOR)$")
+    notes: Optional[str] = None
+    event_id: Optional[str] = Field(None, max_length=64)
+
+
+class LotIn(BaseModel):
+    sku: str = Field(..., min_length=1)
+    quantity: int = Field(..., ge=1)
+    actor: str = Field(..., min_length=1)
+    store_id: Optional[str] = None
+    tenant_id: Optional[str] = None
+    expiration_date: Optional[date] = None
+    lot_code: Optional[str] = Field(None, max_length=128)
+    unit_cost: Optional[float] = Field(None, ge=0)
+    source_ref: Optional[str] = Field(None, max_length=128)
+    allow_short_dated: bool = False
+
+
+class ShelfLifeRuleIn(BaseModel):
+    tenant_id: str = Field(..., min_length=1)
+    shelf_life_days: int = Field(..., ge=1, le=3650)
+    actor: str = Field(..., min_length=1)
+    store_id: Optional[str] = None
+    sku: Optional[str] = None
+    category: Optional[str] = None
+    min_remaining_at_receipt_days: int = Field(0, ge=0)
+    min_remaining_at_sale_days: int = Field(0, ge=0)
+    markdown_after_days: int = Field(2, ge=0)
+    track_lots: bool = True
+    active: bool = True
 
 
 class SupplierCreate(BaseModel):
@@ -201,17 +242,162 @@ def record_waste_event(payload: WasteIn, db: Session = Depends(get_db)):
         record = record_waste(
             db,
             sku=payload.sku,
-            store_id=settings.STORE_ID,
+            store_id=payload.store_id or settings.STORE_ID,
             quantity=payload.quantity,
             reason=payload.reason,
             recorded_by=payload.actor,
             unit=payload.unit,
             estimated_cost=payload.estimated_cost,
+            lot_id=payload.lot_id,
+            disposition=payload.disposition,
+            notes=payload.notes,
+            event_id=payload.event_id,
+            tenant_id=None,
         )
     except OperationsError as exc:
         db.rollback()
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
     return _waste_out(record)
+
+
+@router.get("/waste")
+def list_waste_events(
+    store_id: Optional[str] = None,
+    sku: Optional[str] = None,
+    reason: Optional[str] = None,
+    limit: int = Query(100, ge=1, le=1000),
+    db: Session = Depends(get_db),
+):
+    query = db.query(WasteRecord)
+    if store_id:
+        query = query.filter(WasteRecord.store_id == store_id)
+    if sku:
+        query = query.filter(WasteRecord.sku == sku)
+    if reason:
+        query = query.filter(WasteRecord.reason == reason)
+    rows = query.order_by(WasteRecord.id.desc()).limit(limit).all()
+    return {"waste": [_waste_out(row) for row in rows]}
+
+
+# ------------------------------------------------------- shelf life & lots
+
+@router.post("/lots", status_code=201)
+def receive_lot(payload: LotIn, db: Session = Depends(get_db)):
+    """Receive a dated batch and add it to on-hand inventory.
+
+    Lots are the FEFO source of truth. A receipt is also an inventory ledger
+    entry, so the aggregate view and the batch detail never drift.
+    """
+    _safe_mode_guard(db, "receiving_put_away")
+    from app.planes.shelf_life import create_lot
+
+    store_id = payload.store_id or settings.STORE_ID
+    try:
+        lot = create_lot(
+            db,
+            tenant_id=payload.tenant_id,
+            store_id=store_id,
+            sku=payload.sku,
+            quantity=payload.quantity,
+            expiration_date=payload.expiration_date,
+            lot_code=payload.lot_code,
+            unit_cost=payload.unit_cost or 0.0,
+            source_ref=payload.source_ref,
+            actor=payload.actor,
+            allow_short_dated=payload.allow_short_dated,
+        )
+        apply_stock_movement(
+            db,
+            sku=payload.sku,
+            store_id=store_id,
+            delta=payload.quantity,
+            reason="RECEIPT",
+            actor=payload.actor,
+            ref=payload.source_ref or lot.lot_code,
+        )
+        db.commit()
+        db.refresh(lot)
+    except OperationsError as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+    return lot_to_dict(lot)
+
+
+@router.get("/lots")
+def list_inventory_lots(
+    store_id: Optional[str] = None,
+    tenant_id: Optional[str] = None,
+    sku: Optional[str] = None,
+    include_empty: bool = False,
+    db: Session = Depends(get_db),
+):
+    rows = list_lots(
+        db,
+        tenant_id=tenant_id,
+        store_id=store_id or settings.STORE_ID,
+        sku=sku,
+        include_empty=include_empty,
+    )
+    return {"lots": [lot_to_dict(row) for row in rows]}
+
+
+@router.get("/expiration-risk")
+def get_expiration_risk(
+    store_id: Optional[str] = None,
+    tenant_id: Optional[str] = None,
+    days: int = Query(14, ge=1, le=365),
+    db: Session = Depends(get_db),
+):
+    try:
+        return expiration_risk(
+            db,
+            tenant_id=tenant_id,
+            store_id=store_id or settings.STORE_ID,
+            days=days,
+        )
+    except OperationsError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+
+@router.post("/shelf-life/rules", status_code=201)
+def save_shelf_life_rule(payload: ShelfLifeRuleIn, db: Session = Depends(get_db)):
+    try:
+        rule = upsert_rule(
+            db,
+            tenant_id=payload.tenant_id,
+            store_id=payload.store_id,
+            sku=payload.sku,
+            category=payload.category,
+            shelf_life_days=payload.shelf_life_days,
+            min_remaining_at_receipt_days=payload.min_remaining_at_receipt_days,
+            min_remaining_at_sale_days=payload.min_remaining_at_sale_days,
+            markdown_after_days=payload.markdown_after_days,
+            track_lots=payload.track_lots,
+            active=payload.active,
+        )
+        db.commit()
+        db.refresh(rule)
+    except OperationsError as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+    return rule_to_dict(rule)
+
+
+@router.get("/shelf-life/rules")
+def list_shelf_life_rules(
+    tenant_id: Optional[str] = None,
+    store_id: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    query = db.query(ShelfLifeRule)
+    if tenant_id:
+        query = query.filter(ShelfLifeRule.tenant_id == tenant_id)
+    if store_id:
+        query = query.filter(
+            (ShelfLifeRule.store_id == store_id) | (ShelfLifeRule.store_id.is_(None))
+        )
+    rows = query.order_by(ShelfLifeRule.id.asc()).all()
+    return {"rules": [rule_to_dict(row) for row in rows]}
 
 
 # ------------------------------------------------------------- suppliers
@@ -732,7 +918,13 @@ def _waste_out(w: WasteRecord) -> dict:
         "quantity": w.quantity,
         "unit": w.unit,
         "reason": w.reason,
+        "disposition": w.disposition,
         "estimated_cost": w.estimated_cost,
+        "lot_id": w.lot_id,
+        "lot_code": w.lot_code,
+        "expiration_date": w.expiration_date.isoformat() if w.expiration_date else None,
+        "notes": w.notes,
+        "event_id": w.event_id,
         "recorded_by": w.recorded_by,
         "created_at": w.created_at.isoformat() if w.created_at else None,
     }

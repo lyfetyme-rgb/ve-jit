@@ -133,13 +133,93 @@ def record_waste(
     reason: str,
     recorded_by: str,
     unit: str = "unit",
-    estimated_cost: float = 0.0,
+    estimated_cost: Optional[float] = None,
+    lot_id: Optional[int] = None,
+    disposition: str = "DISCARDED",
+    notes: Optional[str] = None,
+    event_id: Optional[str] = None,
+    tenant_id: Optional[str] = None,
 ) -> WasteRecord:
+    """Record a waste event and decrement the right lot(s).
+
+    Waste is an operational record of what already happened, so it is allowed
+    without a recommendation. If an ``event_id`` is supplied it is idempotent:
+    an offline replay returns the original record instead of double-counting.
+    """
     if quantity <= 0:
         raise OperationsError(422, "Waste quantity must be positive")
     waste_reasons = {"SPOILAGE", "EXPIRED", "DAMAGE", "SHRINK", "OTHER"}
     if reason not in waste_reasons:
         raise OperationsError(422, f"Unknown waste reason {reason!r}; expected one of {sorted(waste_reasons)}")
+    dispositions = {"DISCARDED", "DONATED", "COMPOSTED", "MARKDOWN_SOLD", "RETURNED_TO_VENDOR"}
+    if disposition not in dispositions:
+        raise OperationsError(422, f"Unknown disposition {disposition!r}; expected one of {sorted(dispositions)}")
+    if not recorded_by or not recorded_by.strip():
+        raise OperationsError(422, "A non-empty actor is required for a waste record")
+
+    if event_id:
+        existing = (
+            db.query(WasteRecord)
+            .filter(WasteRecord.event_id == event_id, WasteRecord.store_id == store_id)
+            .first()
+        )
+        if existing is not None:
+            return existing
+
+    from app.planes.shelf_life import ShelfLifeError, consume_lots_fefo, decrement_lot
+
+    lot = None
+    expiration_date = None
+    lot_code = None
+    ref = event_id or f"waste:{reason}"
+    if lot_id is not None:
+        from app.planes.models import InventoryLot
+
+        lot = (
+            db.query(InventoryLot)
+            .filter(
+                InventoryLot.id == lot_id,
+                InventoryLot.store_id == store_id,
+                InventoryLot.sku == sku,
+            )
+        )
+        if tenant_id:
+            lot = lot.filter(
+                (InventoryLot.tenant_id == tenant_id) | (InventoryLot.tenant_id.is_(None))
+            )
+        lot = lot.first()
+        if lot is None:
+            raise OperationsError(404, f"Lot {lot_id} not found for {sku} at {store_id}")
+        expiration_date = lot.expiration_date
+        lot_code = lot.lot_code
+        try:
+            decrement_lot(
+                db, lot=lot, quantity=quantity, reason="WASTE", ref=ref, actor=recorded_by
+            )
+        except ShelfLifeError as exc:
+            raise OperationsError(exc.status_code, exc.detail)
+    else:
+        # No specific lot: consume the oldest usable batches first so expired
+        # stock is cleared before fresher stock.
+        try:
+            consume_lots_fefo(
+                db,
+                tenant_id=tenant_id,
+                store_id=store_id,
+                sku=sku,
+                quantity=quantity,
+                reason="WASTE",
+                ref=ref,
+                actor=recorded_by,
+                include_expired=True,
+            )
+        except ShelfLifeError as exc:
+            raise OperationsError(exc.status_code, exc.detail)
+
+    item = db.query(InventoryItem).filter(InventoryItem.sku == sku).first()
+    cost = estimated_cost
+    if cost is None:
+        cost = round(quantity * float(item.unit_cost if item is not None else 0.0), 2)
 
     apply_stock_movement(
         db,
@@ -148,7 +228,7 @@ def record_waste(
         delta=-quantity,
         reason="WASTE",
         actor=recorded_by,
-        ref=f"waste:{reason}",
+        ref=ref,
     )
     record = WasteRecord(
         sku=sku,
@@ -156,7 +236,13 @@ def record_waste(
         quantity=quantity,
         unit=unit,
         reason=reason,
-        estimated_cost=float(estimated_cost),
+        disposition=disposition,
+        estimated_cost=float(cost),
+        lot_id=lot.id if lot is not None else None,
+        lot_code=lot_code,
+        expiration_date=expiration_date,
+        notes=notes,
+        event_id=event_id,
         recorded_by=recorded_by.strip(),
     )
     db.add(record)

@@ -25,49 +25,70 @@ Base = declarative_base()
 
 
 def ensure_version_columns() -> None:
-    """Add optimistic-concurrency `version` columns to pre-guardrail databases.
+    """Add post-release columns to an existing database.
 
-    Idempotent: a database created before the six-domain guardrails gets the
-    column with default 1; a fresh one already has it via create_all.
+    Idempotent and safe on PostgreSQL: the previous SELECT-then-ALTER probe
+    could abort the surrounding transaction when a column was missing. The
+    inspector reads the catalog first, so ALTER runs only for real gaps.
     """
-    from sqlalchemy import text
+    from sqlalchemy import inspect, text
 
-    tables = (
-        "inventory_items",
-        "purchase_orders",
-        "transfer_orders",
-        "commerce_orders",
-        "loyalty_members",
-        "recommendations",
-    )
     with engine.begin() as conn:
-        for table in tables:
-            try:
-                conn.execute(text(f"SELECT version FROM {table} LIMIT 0"))
-            except Exception:
-                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN version INTEGER NOT NULL DEFAULT 1"))
+        inspector = inspect(conn)
+        known: dict[str, set[str]] = {}
+
+        def columns(table: str) -> set[str]:
+            if table not in known:
+                known[table] = (
+                    {column["name"] for column in inspector.get_columns(table)}
+                    if inspector.has_table(table)
+                    else set()
+                )
+            return known[table]
+
+        def add(table: str, column: str, ddl: str) -> None:
+            if not inspector.has_table(table):
+                return
+            if column in columns(table):
+                return
+            conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {ddl}"))
+            known[table].add(column)
+
+        for table in (
+            "inventory_items",
+            "purchase_orders",
+            "transfer_orders",
+            "commerce_orders",
+            "loyalty_members",
+            "recommendations",
+        ):
+            add(table, "version", "version INTEGER NOT NULL DEFAULT 1")
 
         # Multi-tenant scoping added for the Store Console; nullable for older rows.
-        for column, ddl in (
-            ("tenant_id", "tenant_id TEXT"),
-            ("store_id", "store_id TEXT"),
-        ):
-            try:
-                conn.execute(text(f"SELECT {column} FROM recommendations LIMIT 0"))
-            except Exception:
-                conn.execute(text(f"ALTER TABLE recommendations ADD COLUMN {ddl}"))
+        add("recommendations", "tenant_id", "tenant_id TEXT")
+        add("recommendations", "store_id", "store_id TEXT")
 
         # SKU namespace for config-loaded retailers (new console tenant column).
-        try:
-            conn.execute(text("SELECT sku_prefix FROM console_tenants LIMIT 0"))
-        except Exception:
-            conn.execute(text("ALTER TABLE console_tenants ADD COLUMN sku_prefix TEXT"))
+        add("console_tenants", "sku_prefix", "sku_prefix TEXT")
 
         # Priority lane added to the Atlassian outbox after the first release.
-        try:
-            conn.execute(text("SELECT priority FROM int_atlassian_outbox LIMIT 0"))
-        except Exception:
-            conn.execute(text("ALTER TABLE int_atlassian_outbox ADD COLUMN priority INTEGER NOT NULL DEFAULT 3"))
+        add("int_atlassian_outbox", "priority", "priority INTEGER NOT NULL DEFAULT 3")
+
+        # Freshness: category lets shelf-life rules target a product class
+        # without a rule per SKU. Nullable so existing catalogs keep working.
+        add("inventory_items", "category", "category VARCHAR(64)")
+
+        # Waste logging grew from a single row into a lot-linked audit record.
+        # Additive columns only; old rows remain valid with NULLs/defaults.
+        for column, ddl in (
+            ("disposition", "disposition VARCHAR(32) NOT NULL DEFAULT 'DISCARDED'"),
+            ("lot_id", "lot_id INTEGER"),
+            ("lot_code", "lot_code VARCHAR(128)"),
+            ("expiration_date", "expiration_date DATE"),
+            ("notes", "notes TEXT"),
+            ("event_id", "event_id VARCHAR(64)"),
+        ):
+            add("waste_records", column, ddl)
 
 
 def get_db():
