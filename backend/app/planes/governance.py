@@ -45,9 +45,13 @@ def create_recommendation(
     confidence: float = 0.5,
     recommended_action: Optional[str] = None,
     created_by: str = "intelligence-engine",
+    tenant_id: Optional[str] = None,
+    store_id: Optional[str] = None,
 ) -> Recommendation:
     rec = Recommendation(
         uid=new_uid(),
+        tenant_id=tenant_id,
+        store_id=store_id,
         plane="intelligence",
         kind=kind,
         subject_type=subject_type,

@@ -20,9 +20,12 @@ def fresh_db(tmp_path):
     from sqlalchemy import create_engine
 
     from app.db.database import Base
-    import app.planes.models  # noqa: F401
-    import app.edge.models  # noqa: F401
+    import app.business.models  # noqa: F401
     import app.cloud.models  # noqa: F401
+    import app.console.models  # noqa: F401
+    import app.edge.models  # noqa: F401
+    import app.integrations.models  # noqa: F401
+    import app.planes.models  # noqa: F401
 
     engine = create_engine(os.environ["DATABASE_URL"], connect_args={"check_same_thread": False})
     Base.metadata.create_all(bind=engine)
@@ -72,3 +75,39 @@ def test_baseline_marks_migrations_applied(tmp_path):
     assert result.returncode == 0
     status = run(db, "--status")
     assert "pending" not in status.stdout
+
+
+def test_business_control_plane_migration_is_recorded_and_idempotent(tmp_path):
+    db = fresh_db(tmp_path)
+    result = run(db)
+    assert result.returncode == 0, result.stderr
+    status = run(db, "--status")
+    assert "0004  applied  0004_business_control_plane.sqlite.sql" in status.stdout
+
+    import sqlite3
+    from pathlib import Path
+
+    migration = (
+        Path(REPO) / "infrastructure" / "migrations" / "0004_business_control_plane.sqlite.sql"
+    ).read_text(encoding="utf-8")
+    conn = sqlite3.connect(db)
+    tables = {
+        row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    assert {
+        "business_leads",
+        "business_subscriptions",
+        "business_billing_events",
+        "business_users",
+        "business_user_invites",
+        "business_password_resets",
+        "business_email_outbox",
+    } <= tables
+    # Re-running the SQL directly must be safe (IF NOT EXISTS everywhere).
+    conn.executescript(migration)
+    conn.execute(
+        "INSERT INTO business_users (tenant_id, email, name, role, status)"
+        " VALUES ('t1', 'a@example.test', 'A', 'operator', 'INVITED')"
+    )
+    conn.commit()
+    conn.close()

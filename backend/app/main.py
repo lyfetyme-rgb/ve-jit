@@ -7,15 +7,18 @@ from typing import List
 
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.responses import RedirectResponse
 
+from app.business.errors import BusinessError
 from app.config import settings
 from app.security.middleware import CSRFMiddleware, RateLimitMiddleware
 from app.security.principal import get_current_principal
 from app.db.database import Base, engine
 from app.planes import models as plane_models  # noqa: F401  (register plane tables with create_all)
 from app.console import models as console_models  # noqa: F401  (register store console tables)
+from app.business import models as business_models  # noqa: F401  (register commercial tables with create_all)
 from app.edge import models as edge_models  # noqa: F401  (register edge tables with create_all)
 from app.cloud import models as cloud_models  # noqa: F401  (register cloud reconciliation tables)
 from app.edge.integrity import register as register_append_only
@@ -38,6 +41,12 @@ from app.api.edge import router as edge_router
 from app.api.cloud import router as cloud_router
 from app.api.assurance import router as assurance_router
 from app.api.console import router as console_router
+from app.api.business import (
+    platform_router as business_platform_router,
+    public_router as business_public_router,
+    router as business_router,
+    webhook_router as billing_webhook_router,
+)
 from app.integrations import models as integration_models  # noqa: F401
 from app.integrations.release_loop import router as release_loop_router
 from app.integrations.self_healing import router as self_healing_router
@@ -133,6 +142,12 @@ app.add_middleware(CSRFMiddleware)
 app.add_middleware(RateLimitMiddleware)
 
 
+@app.exception_handler(BusinessError)
+async def business_error_handler(request, exc: BusinessError):
+    """Translate commercial service errors into normal API error bodies."""
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
+
 def _protected(router):
     """All API routers require a verified bearer token, except liveness probes
     and the login endpoint itself (which needs no prior token)."""
@@ -141,7 +156,9 @@ def _protected(router):
 
 
 app.include_router(health_router)  # liveness/readiness probes stay public
-app.include_router(auth_router)  # /login is public; /me enforces its own auth
+app.include_router(auth_router)  # /login, /invites/accept, /password/* public; /me enforces auth
+app.include_router(business_public_router)  # plans + audit-request intake
+app.include_router(billing_webhook_router)  # Stripe signature-verified webhook
 _protected(inventory_router)
 _protected(queue_router)
 _protected(iot_router)
@@ -158,6 +175,8 @@ _protected(cloud_router)
 _protected(cloud_replay_router)
 _protected(assurance_router)
 _protected(console_router)
+_protected(business_router)
+_protected(business_platform_router)
 _protected(release_loop_router)
 _protected(self_healing_router)
 _protected(outbox_router)

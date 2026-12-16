@@ -279,6 +279,12 @@ scope.
   reconciles cleanly; offline waste logs are idempotent.
 - **One system, many stores.** Shared logic and reporting, with each store's
   data kept in its own lane.
+- **Optional AI advisor with the same brake.** A manager can ask Claude a
+  question about one store's snapshot and get plain-English advice plus draft
+  recommendations. Claude has no tools and cannot change anything; its drafts
+  wait in the same approval queue as every other recommendation. It is off
+  until the owner supplies an Anthropic key on the server (never in the web
+  page).
 
 ---
 
@@ -308,6 +314,7 @@ Demo access details are provided separately and kept out of this repository.
 - `docs/THREE_PLANES.md` — the responsibilities and the approval lifecycle.
 - `docs/EDGE_ARCHITECTURE.md` — the in-store runtime and offline behavior.
 - `docs/STORE_CONSOLE.md` — what the console screens do, including Freshness.
+- `docs/CLAUDE_ADVISOR.md` — the optional Claude advisor, what it can and cannot do.
 - `docs/STAGING.md` — the hosted demo, endpoints, and operations runbook.
 
 The short version to remember: **Commerce sells it, Operations moves it,

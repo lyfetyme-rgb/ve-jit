@@ -96,6 +96,7 @@ PLANES = {
             "Queue and workforce guidance",
             "Supplier intelligence",
             "Waste and spoilage analysis",
+            "Claude advisor (advisory only)",
         ],
         "endpoint_prefix": "/api/v1/intelligence",
         "executes_business_actions": False,
@@ -108,6 +109,7 @@ PLANES = {
             "Queue and workforce guidance: lanes-to-open guidance (recommendation only)",
             "Supplier intelligence: fill-rate / on-time scorecards vs supplier SLA terms",
             "Waste and spoilage analysis: waste aggregation by reason and SKU (analysis only)",
+            "Claude advisor: grounded, tenant-scoped store Q&A and proposed recommendations; no tools, no execution",
         ],
     },
 }

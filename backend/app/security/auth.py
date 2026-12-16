@@ -52,6 +52,7 @@ def create_access_token(
     role: str,
     tenants: Iterable[str] | None = None,
     stores: Iterable[str] | None = None,
+    extra_claims: dict | None = None,
 ) -> str:
     now = datetime.now(timezone.utc)
     payload = {
@@ -64,4 +65,8 @@ def create_access_token(
         "iss": settings.JWT_ISSUER,
         "aud": settings.JWT_AUDIENCE,
     }
+    if extra_claims:
+        for key, value in extra_claims.items():
+            if key not in payload:
+                payload[key] = value
     return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.JWT_ALGORITHM)

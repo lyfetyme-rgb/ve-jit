@@ -93,6 +93,7 @@ record, so no code map needs editing.
 | View KPIs + posture | `GET /api/v1/console/overview` | Reads only; includes PCI scope and BENGAL metadata |
 | View stock | `GET /api/v1/console/inventory` | Scoped to the tenant's SKU namespace |
 | View freshness risk | `GET /api/v1/console/freshness` | Read-only expiration buckets, rules and waste summary |
+| Ask Claude (advisory) | `POST /api/v1/intelligence/claude/advise` | Tenant/store scoped snapshot; no tools, no PII; saves only `PROPOSED` recommendations; 503 when unset. UI tab: Claude Advisor |
 | Receive a dated lot | `POST /api/v1/console/freshness/lots` | Operations action; posts RECEIPT to inventory + lot ledgers |
 | Log waste | `POST /api/v1/console/freshness/waste` | Operations action; optional lot, disposition and offline `event_id` |
 | Save a shelf-life rule | `POST /api/v1/console/freshness/rules` | Admin-scoped configuration; chain, store, category or SKU |
@@ -125,7 +126,14 @@ cd backend
 Covers: three verticals present, idempotent load, tenant-scoped reads,
 cross-tenant rejection, UI mount, full propose→approve→execute→audit flow
 including the pre-approval 409 gate, freshness/waste flows
-(`tests/test_shelf_life.py`), and PCI rejection of card data.
+(`tests/test_shelf_life.py`), the governed Claude advisor
+(`tests/test_claude.py`), and PCI rejection of card data.
+
+The optional **Claude Advisor** tab (when the static bundle is current) shows
+readiness, asks Claude about the selected tenant/store, renders the answer and
+proposals via `textContent`, and refreshes the Replenishment queue. It fails
+closed with 503 and setup guidance until `ANTHROPIC_API_KEY` is set on the API
+service. See `docs/CLAUDE_ADVISOR.md`.
 
 ## Static / Vercel hosting
 
