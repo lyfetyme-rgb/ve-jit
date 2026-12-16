@@ -41,6 +41,10 @@ class Settings(BaseSettings):
         "LOCAL_USERS_JSON",
         "OIDC_CLIENT_SECRET",
         "PAYMENT_PSP_TOKEN",
+        "STRIPE_SECRET_KEY",
+        "STRIPE_WEBHOOK_SECRET",
+        "SMTP_PASSWORD",
+        "RESEND_API_KEY",
     )
 
     @model_validator(mode="before")
@@ -123,6 +127,40 @@ class Settings(BaseSettings):
     PAYMENT_ADAPTER: str = "none"
     PAYMENT_PSP_URL: str = ""
     PAYMENT_PSP_TOKEN: str = ""
+
+    # ------------------------------------------------------- commercial backend
+    # Public base URL used for invite and password-reset links. No secrets.
+    PUBLIC_APP_URL: str = "http://localhost:8000"
+    SALES_EMAIL: str = ""  # receives new audit-request notifications
+
+    # Transactional email: none (persist only) | smtp | resend | memory (tests).
+    EMAIL_PROVIDER: str = "none"
+    EMAIL_FROM: str = "VE-JIT <no-reply@localhost>"
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USERNAME: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_USE_TLS: bool = True
+    SMTP_USE_SSL: bool = False
+    RESEND_API_KEY: str = ""
+
+    # Billing: none (manual invoices) | stripe.
+    BILLING_PROVIDER: str = "none"
+    STRIPE_SECRET_KEY: str = ""
+    STRIPE_WEBHOOK_SECRET: str = ""
+    STRIPE_API_BASE: str = "https://api.stripe.com/v1"
+    STRIPE_WEBHOOK_TOLERANCE_SECONDS: int = 300
+    STRIPE_AUTOMATIC_TAX: bool = False
+    # Recurring per-store prices (monthly) and one-time audit/pilot prices.
+    STRIPE_PRICE_AUDIT: str = ""
+    STRIPE_PRICE_PILOT: str = ""
+    STRIPE_PRICE_STARTER: str = ""
+    STRIPE_PRICE_GROWTH: str = ""
+    STRIPE_PRICE_SCALE: str = ""
+
+    INVITE_TTL_DAYS: int = 7
+    PASSWORD_RESET_TTL_MINUTES: int = 60
+    MIN_PASSWORD_LENGTH: int = 12
 
     # ---------------------------------------------------------------- identity & access (Phase 1)
     # local = signed HS256 tokens issued by /api/v1/auth/login from env-configured users.

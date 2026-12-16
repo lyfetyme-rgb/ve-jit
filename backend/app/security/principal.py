@@ -21,13 +21,17 @@ import httpx
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
+from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.db.database import get_db
 
 _ALGORITHMS_RS = ("RS256",)
 _bearer = HTTPBearer(auto_error=False)
 
 # Separation of duties: approval and execution are intentionally distinct.
+# ``tenant_admin`` is scoped by the tenant/store claims in its token. Only
+# ``system_admin`` carries the platform permissions that bypass tenant scoping.
 ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     "operator": frozenset({"read:console", "sale:create"}),
     "store_manager": frozenset({"read:console", "sale:create", "recommendation:approve"}),
@@ -35,7 +39,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     "regional_manager": frozenset(
         {"read:console", "sale:create", "recommendation:approve", "recommendation:execute"}
     ),
-    "system_admin": frozenset(
+    "tenant_admin": frozenset(
         {
             "read:console",
             "sale:create",
@@ -44,9 +48,24 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
             "admin:*",
         }
     ),
+    "system_admin": frozenset(
+        {
+            "read:console",
+            "sale:create",
+            "recommendation:approve",
+            "recommendation:execute",
+            "admin:*",
+            "platform:admin",
+            "platform:leads",
+            "platform:billing",
+        }
+    ),
+    "sales": frozenset({"platform:leads"}),
+    "finance": frozenset({"platform:billing"}),
 }
 
 ADMIN_PERMISSION = "admin:*"
+PLATFORM_PERMISSION = "platform:admin"
 
 
 @dataclass(frozen=True)
@@ -60,6 +79,10 @@ class Principal:
     claims: dict[str, Any] = field(default_factory=dict)
 
     def has(self, permission: str) -> bool:
+        # Platform permissions are explicit. A tenant admin's ``admin:*`` must
+        # never become a cross-tenant or back-office superpower.
+        if permission.startswith("platform:"):
+            return permission in self.permissions
         return permission in self.permissions or ADMIN_PERMISSION in self.permissions
 
 
@@ -128,6 +151,7 @@ def _unauthorized(detail: str = "Missing or invalid bearer token") -> HTTPExcept
 
 async def get_current_principal(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
+    db: Session = Depends(get_db),
 ) -> Principal:
     """Verify the bearer token and build a minimized, verified principal."""
     if credentials is None or not credentials.credentials:
@@ -154,6 +178,27 @@ async def get_current_principal(
     subject = str(claims.get("sub") or "").strip()
     if not subject:
         raise _unauthorized("Token is missing 'sub'")
+
+    # Persistent customer users carry an account id/version. Suspension,
+    # disabling, role changes and password resets bump the version so issued
+    # tokens stop working immediately instead of waiting for expiry.
+    uid_claim = claims.get("vejit_uid")
+    if uid_claim is not None:
+        try:
+            uid = int(uid_claim)
+            token_version = int(claims.get("vejit_tv") or 1)
+        except (TypeError, ValueError):
+            raise _unauthorized("Malformed session claims")
+        from app.business.models import BusinessUser
+
+        user = db.get(BusinessUser, uid)
+        if (
+            user is None
+            or user.status != "ACTIVE"
+            or int(user.token_version or 1) != token_version
+            or user.email.lower() != subject.lower()
+        ):
+            raise _unauthorized("Session is no longer valid")
 
     return Principal(
         subject=subject,
@@ -182,8 +227,13 @@ def require_permission(*permissions: str):
 
 
 def require_tenant(principal: Principal, tenant_id: str) -> str:
-    """A caller may only act on tenants present in its verified token."""
-    if principal.has(ADMIN_PERMISSION):
+    """A caller may only act on tenants present in its verified token.
+
+    Only a platform admin (``platform:admin``) may cross tenant boundaries.
+    A customer's ``tenant_admin`` has ``admin:*`` for configuration inside
+    its own tenant but remains bound to the tenant claims in its token.
+    """
+    if principal.has(PLATFORM_PERMISSION):
         return tenant_id
     if not principal.tenants or tenant_id not in principal.tenants:
         raise HTTPException(status_code=403, detail="Tenant is outside the authenticated scope")
@@ -192,7 +242,7 @@ def require_tenant(principal: Principal, tenant_id: str) -> str:
 
 def require_store(principal: Principal, tenant_id: str, store_id: str) -> str:
     require_tenant(principal, tenant_id)
-    if principal.has(ADMIN_PERMISSION):
+    if principal.has(PLATFORM_PERMISSION):
         return store_id
     if not principal.stores or store_id not in principal.stores:
         raise HTTPException(status_code=403, detail="Store is outside the authenticated scope")

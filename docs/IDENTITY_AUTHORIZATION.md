@@ -34,6 +34,28 @@ configured, `/login` returns 503 (it does not fall back to demo credentials).
 Tokens are HS256, signed with `SECRET_KEY`, carrying `iss`, `aud`, `exp`,
 `role`, `tenants` and `stores`. Set a long random `SECRET_KEY` in production.
 
+### Persistent customer users (`AUTH_MODE=local`)
+
+In addition to env users, the commercial control plane stores invited customer
+accounts in `business_users` (email login, PBKDF2 password hash, role, tenant
+and optional store scope). Invitations and password resets are single-use,
+expire, and are stored only as SHA-256 hashes.
+
+- Persistent accounts take precedence over `LOCAL_USERS_JSON` when the email
+  exists in `business_users`; a wrong password never falls through to an env
+  account.
+- Persistent-user tokens carry `vejit_uid` and `vejit_tv` claims. Every request
+  re-checks `status == ACTIVE`, the current token version and email, so role
+  changes, store-scope changes, suspension/disablement and password resets
+  revoke existing tokens immediately.
+- `POST /api/v1/auth/invites/accept`, `POST /api/v1/auth/password/forgot` and
+  `POST /api/v1/auth/password/reset` are public but rate-limited and available
+  only in `local` mode (503 in `oidc`). Forgot-password always returns the same
+  generic `202` so account existence is not disclosed.
+- Invite acceptance re-validates invited stores against the tenant's current
+  stores and rejects stale scopes; the last active tenant admin cannot be
+  suspended or demoted.
+
 ### `oidc` (production)
 
 Set:
@@ -60,11 +82,21 @@ configured issuer and audience. JWKS responses are cached for
 | `store_manager` | + `recommendation:approve` |
 | `operations_manager` | + `recommendation:execute` |
 | `regional_manager` | approve **and** execute |
-| `system_admin` | all of the above + `admin:*` (break-glass; audited) |
+| `tenant_admin` | above + `admin:*` **inside its token's tenant only** |
+| `sales` | `platform:leads` |
+| `finance` | `platform:billing` |
+| `system_admin` | all of the above + `admin:*`, `platform:admin` (break-glass; audited) |
 
 Approval and execution are deliberately separated: a `store_manager` can
 approve but cannot execute. This enforces the three-plane boundary with an
 identity boundary, not just a workflow convention.
+
+Platform permissions are explicit: only `platform:admin`, `platform:leads`
+and `platform:billing` can reach back-office/cross-tenant routes. A customer's
+`tenant_admin` `admin:*` never becomes a platform permission and cannot cross
+tenant boundaries. Tenant admins may only invite or edit tenant-assignable
+roles (`tenant_admin`, `operator`, `store_manager`, `operations_manager`,
+`regional_manager`).
 
 Unknown roles receive **no** permissions (fail closed).
 
@@ -72,8 +104,9 @@ Unknown roles receive **no** permissions (fail closed).
 
 `tenant_id` and `store_id` query parameters still exist for compatibility, but
 they are validated against the verified token's `tenants` / `stores` claims.
-A caller cannot read another tenant by changing a query parameter. `admin:*`
-bypasses scoping and should be tightly controlled.
+A caller cannot read another tenant by changing a query parameter. Only a
+platform permission (`platform:admin`) bypasses tenant scoping. `admin:*` alone
+only unlocks configuration inside the caller's own tenant/store claims.
 
 The `actor` field in approve/execute request bodies is now checked against
 `token.sub` and the recorded actor is always `token.sub` — a client can no
@@ -94,7 +127,13 @@ longer attribute an action to someone else.
 | Route | Auth |
 |---|---|
 | `POST /api/v1/auth/login` | Public (local mode only); rate-limited |
+| `POST /api/v1/auth/invites/accept` | Public (local mode only); rate-limited, single-use token |
+| `POST /api/v1/auth/password/forgot` · `POST /api/v1/auth/password/reset` | Public (local mode only); rate-limited, generic forgot response |
+| `GET /api/v1/public/plans` · `POST /api/v1/public/audit-requests` | Public; consent required on audit requests |
+| `POST /api/v1/billing/stripe/webhook` | Public but requires valid `Stripe-Signature`; idempotent on event id |
 | `GET /api/v1/auth/me` | Bearer |
+| `/api/v1/business/*` | Bearer + `admin:*`/billing; confined to token tenant |
+| `/api/v1/platform/*` | Bearer + explicit `platform:admin` / `platform:leads` / `platform:billing` |
 | All other `/api/v1/*` | Bearer, enforced at router level |
 | `/health`, `/ui/*`, `/console/*` | Public (static assets / probes) |
 
@@ -102,8 +141,9 @@ longer attribute an action to someone else.
 
 ```bash
 cd backend
-python -m pytest tests/test_security_phase1.py -q   # 11 auth/RBAC/OIDC/CSRF/rate-limit tests
-python -m pytest -q                                 # 115 total
+python -m pytest tests/test_security_phase1.py -q   # real-JWT auth/RBAC/OIDC/CSRF/rate-limit tests
+python -m pytest tests/test_business.py -q          # commercial control-plane tests
+python -m pytest -q                                 # full backend suite
 ```
 
 ## Still required for production

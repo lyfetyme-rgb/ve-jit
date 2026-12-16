@@ -89,3 +89,19 @@ Full contracts and examples: `docs/EDGE_ARCHITECTURE.md`.
 - `GET /api/v1/intelligence/recommendations` · `POST /api/v1/intelligence/recommendations`
 - `GET /api/v1/intelligence/recommendations/{uid}` · `POST /api/v1/intelligence/recommendations/{uid}/approve` · `POST /api/v1/intelligence/recommendations/{uid}/reject`
 - `GET /api/v1/intelligence/summary`
+
+## Auth and self-service
+Public in `AUTH_MODE=local` only (503 in OIDC mode). Tokens and reset/invite links are rate-limited; invite and reset tokens are single-use and stored hashed.
+- `POST /api/v1/auth/login` — legacy env user or persistent invited user (email); persistent users take precedence and never fall through to env entries
+- `POST /api/v1/auth/invites/accept` — `{token, password}`; creates the account and returns a token
+- `POST /api/v1/auth/password/forgot` — generic `202` whether or not the email matches
+- `POST /api/v1/auth/password/reset` — `{token, new_password}`; bumps token version (old tokens stop working)
+- `GET /api/v1/auth/me` — bearer; returns role, permissions, tenants, stores
+
+## Commercial control plane
+Plans live in `backend/app/business/plans.py`; billing and email fail closed when their providers are not configured. See `docs/PRODUCTION_READINESS.md` and `docs/IDENTITY_AUTHORIZATION.md`.
+- **Public** — `GET /api/v1/public/plans`; `POST /api/v1/public/audit-requests` (consent required; queues lead notification + acknowledgment)
+- **Webhook** — `POST /api/v1/billing/stripe/webhook` (no bearer; requires valid `Stripe-Signature` header, replays idempotent on event id)
+- **Tenant admin (`admin:*` within token tenant)** — `GET /api/v1/business/subscription` · `POST /api/v1/business/subscription/checkout` · `POST /api/v1/business/subscription/portal` · `GET /api/v1/business/users` · `POST /api/v1/business/users/invites` · `POST /api/v1/business/users/invites/{id}/resend` · `DELETE /api/v1/business/users/invites/{id}` · `PATCH /api/v1/business/users/{id}` · `POST /api/v1/business/stores` · `GET /api/v1/business/export`
+- **Platform (`platform:admin`, except leads=`platform:leads`, billing=`platform:billing`)** — `GET/POST /api/v1/platform/tenants` · `GET /api/v1/platform/tenants/{id}` · `POST /api/v1/platform/tenants/{id}/stores` · `PATCH /api/v1/platform/tenants/{id}/subscription` · `GET /api/v1/platform/tenants/{id}/export` · `POST /api/v1/platform/tenants/{id}/offboard` · `GET /api/v1/platform/leads` · `PATCH /api/v1/platform/leads/{id}` · `GET /api/v1/platform/email-outbox` · `POST /api/v1/platform/email-outbox/{id}/retry` · `GET /api/v1/platform/billing/events`
+- **Offboarding** — explicit `{confirm_tenant_id, purge: true}`; purges mutable/PII tenant rows, retains append-only audit rows (`inventory_ledger`, `waste_records`, `edge_events`, `vendor_messages`) and platform billing webhook logs. Exports never include password/token hashes or email bodies.
