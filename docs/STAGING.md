@@ -152,6 +152,33 @@ MIN_PASSWORD_LENGTH=12
   PostgreSQL; SQLite installs use
   `infrastructure/migrations/0004_business_control_plane.sqlite.sql`.
 
+## 4b. Optional Claude advisor
+
+The Claude Advisor is optional and advisory-only (Intelligence plane). Add the
+secret only in Render Dashboard -> `vejit-staging-api` -> Environment:
+
+```
+ANTHROPIC_API_KEY=<anthropic api key>
+# CLAUDE_ENABLED=false        # optional kill switch
+# CLAUDE_MODEL=claude-sonnet-5-5
+```
+
+Never set `ANTHROPIC_API_KEY` in Vercel or commit it. When unset, `GET
+/api/v1/intelligence/claude/status` reports `readiness: "missing_api_key"` and
+`POST /api/v1/intelligence/claude/advise` returns `503` without calling
+Anthropic; the rest of staging is unaffected. After saving, Render redeploys;
+verify with a bearer token:
+
+```bash
+curl -fsS https://vejit-staging-api.onrender.com/api/v1/intelligence/claude/status \
+  -H "Authorization: Bearer <demo token>"
+```
+
+Then use the Store Console **Claude Advisor** tab (requires the current static
+bundle) or call the advise route; proposals appear as `PROPOSED` in the
+Replenishment queue and follow normal approve -> Operations execute. See
+`docs/CLAUDE_ADVISOR.md`.
+
 ## 5. Verify
 
 ```bash
@@ -241,3 +268,8 @@ Paid plans can be selected in the Render Dashboard without changing this file.
   credentials, `SALES_EMAIL`) belong only in Render. The public plan catalog
   contains prices, not credentials. Stripe webhooks are verified by signature;
   invite/reset tokens are stored hashed and returned only inside emails.
+- `ANTHROPIC_API_KEY` belongs only in the API service's Render environment (or
+  a mounted `ANTHROPIC_API_KEY_FILE`), never in Vercel or Git. Claude is
+  advisory-only: it receives a scoped store snapshot with no customer PII, has
+  no tools, and its proposals remain `PROPOSED` until a named human approves
+  and Operations executes.

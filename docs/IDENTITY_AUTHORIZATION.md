@@ -112,6 +112,15 @@ The `actor` field in approve/execute request bodies is now checked against
 `token.sub` and the recorded actor is always `token.sub` — a client can no
 longer attribute an action to someone else.
 
+**Claude advisor.** `GET /api/v1/intelligence/claude/status` and
+`POST /api/v1/intelligence/claude/advise` require a bearer token with
+`read:console` and a tenant/store inside the token claims. Claude is
+advisory-only: it has no tools, only persists `PROPOSED` rows for a named
+human to approve, and never executes. `ANTHROPIC_API_KEY` is a secret and uses
+the same `*_FILE` mount convention (`ANTHROPIC_API_KEY_FILE`);
+`CLAUDE_ENABLED=false` disables the advisor, and an unset key fails closed with
+503 and no outbound call.
+
 ## Transport defences
 
 - **CSRF** (`CSRFMiddleware`): unsafe methods carrying a `Cookie` must present
@@ -132,6 +141,7 @@ longer attribute an action to someone else.
 | `GET /api/v1/public/plans` · `POST /api/v1/public/audit-requests` | Public; consent required on audit requests |
 | `POST /api/v1/billing/stripe/webhook` | Public but requires valid `Stripe-Signature`; idempotent on event id |
 | `GET /api/v1/auth/me` | Bearer |
+| `/api/v1/intelligence/claude/status`, `/api/v1/intelligence/claude/advise` | Bearer + `read:console`; tenant/store confined to token claims (`403` outside scope); `advise` returns `503` when `ANTHROPIC_API_KEY` is unset |
 | `/api/v1/business/*` | Bearer + `admin:*`/billing; confined to token tenant |
 | `/api/v1/platform/*` | Bearer + explicit `platform:admin` / `platform:leads` / `platform:billing` |
 | All other `/api/v1/*` | Bearer, enforced at router level |

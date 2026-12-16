@@ -45,6 +45,7 @@ class Settings(BaseSettings):
         "STRIPE_WEBHOOK_SECRET",
         "SMTP_PASSWORD",
         "RESEND_API_KEY",
+        "ANTHROPIC_API_KEY",
     )
 
     @model_validator(mode="before")
@@ -161,6 +162,20 @@ class Settings(BaseSettings):
     INVITE_TTL_DAYS: int = 7
     PASSWORD_RESET_TTL_MINUTES: int = 60
     MIN_PASSWORD_LENGTH: int = 12
+
+    # ----------------------------------------------------------- Claude advisor
+    # Anthropic Claude is an Intelligence-plane advisor only. It receives a
+    # tenant-scoped analytics snapshot (no customer PII), has no tools, and any
+    # recommendations it proposes are stored as PROPOSED for human approval.
+    CLAUDE_ENABLED: bool = True
+    ANTHROPIC_API_KEY: str = ""
+    ANTHROPIC_API_BASE: str = "https://api.anthropic.com"
+    ANTHROPIC_VERSION: str = "2026-10-21"
+    CLAUDE_MODEL: str = "claude-sonnet-5-5"
+    CLAUDE_MAX_TOKENS: int = 2048
+    CLAUDE_TIMEOUT_SECONDS: float = 30.0
+    CLAUDE_CONTEXT_MAX_SKUS: int = 40
+    CLAUDE_MAX_RECOMMENDATIONS: int = 5
 
     # ---------------------------------------------------------------- identity & access (Phase 1)
     # local = signed HS256 tokens issued by /api/v1/auth/login from env-configured users.

@@ -89,6 +89,10 @@ Full contracts and examples: `docs/EDGE_ARCHITECTURE.md`.
 - `GET /api/v1/intelligence/recommendations` · `POST /api/v1/intelligence/recommendations`
 - `GET /api/v1/intelligence/recommendations/{uid}` · `POST /api/v1/intelligence/recommendations/{uid}/approve` · `POST /api/v1/intelligence/recommendations/{uid}/reject`
 - `GET /api/v1/intelligence/summary`
+- `GET /api/v1/intelligence/claude/status` - Claude advisor readiness (no secrets; bearer + `read:console`)
+- `POST /api/v1/intelligence/claude/advise` - grounded, tenant/store-scoped Claude advice; persists only `PROPOSED` recommendations, never approves or executes; `503` when `ANTHROPIC_API_KEY` is unset. See `docs/CLAUDE_ADVISOR.md`
+
+Claude proposals use the same lifecycle as every other recommendation: a named human approves, then Operations executes via `POST /api/v1/operations/recommendations/{uid}/execute` (or the Store Console proxy). The advisor has no tools and receives no customer PII; upstream key and secrets stay in the API environment only.
 
 ## Auth and self-service
 Public in `AUTH_MODE=local` only (503 in OIDC mode). Tokens and reset/invite links are rate-limited; invite and reset tokens are single-use and stored hashed.

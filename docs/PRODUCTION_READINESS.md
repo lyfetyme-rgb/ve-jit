@@ -108,6 +108,28 @@ event id; failed applications are logged for safe retry.
 | Privacy notice / terms for lead consent and retention | Legal |
 | Managed Postgres backup/retention policy before customer data | Your platform team |
 
+## Governed Claude advisor (Intelligence plane)
+
+Claude (Anthropic Messages API) is an optional advisor for one tenant/store.
+It receives a scoped snapshot (inventory, 28-day velocity, 14-day expiration
+risk, 30-day waste totals, active supplier terms; no customer PII), has no
+tools, and never executes. Model output is validated defensively and only
+saved as `PROPOSED` recommendations through governance; a named human approves
+and Operations executes. See `docs/CLAUDE_ADVISOR.md`.
+
+### Configuration
+
+| Setting | Purpose |
+|---|---|
+| `ANTHROPIC_API_KEY` | Secret; set only in the API environment or an `ANTHROPIC_API_KEY_FILE` mount (never Git or Vercel) |
+| `CLAUDE_ENABLED` | `true` by default; set `false` to disable without removing the key |
+| `CLAUDE_MODEL` | Model ID (default `claude-sonnet-5-5`); `ANTHROPIC_VERSION` default `2026-10-21`; `ANTHROPIC_API_BASE` default `https://api.anthropic.com` |
+| `CLAUDE_MAX_TOKENS`, `CLAUDE_TIMEOUT_SECONDS`, `CLAUDE_CONTEXT_MAX_SKUS`, `CLAUDE_MAX_RECOMMENDATIONS` | Response, timeout and context caps (defaults 2048, 30s, 40 SKUs, 5 proposals) |
+
+Unset key or disabled advisor returns `503` on advise with no outbound call;
+the status route reports readiness without secrets. Upstream failures map to
+502/503/504 and never echo the key. Tests mock Anthropic HTTP; no network.
+
 ## Verification gates
 
 - `python -m pytest` — full backend suite

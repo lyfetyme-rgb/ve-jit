@@ -15,8 +15,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.console.models import ConsoleStore
 from app.core.queue_management_ai import QueueManagementAI, QueueMetrics
 from app.db.database import get_db
+from app.planes.claude import ClaudeError, advise as claude_advise, claude_status
 from app.planes.governance import (
     RecommendationError,
     approve_recommendation,
@@ -34,6 +36,7 @@ from app.planes.intelligence import (
     waste_summary,
 )
 from app.planes.models import Recommendation
+from app.security.principal import Principal, require_permission, require_store
 
 router = APIRouter(prefix="/api/v1/intelligence", tags=["intelligence"])
 
@@ -69,6 +72,62 @@ class RecommendationApprove(BaseModel):
 class RecommendationReject(BaseModel):
     actor: str = Field(..., min_length=1)
     note: Optional[str] = None
+
+
+class ClaudeAdviceRequest(BaseModel):
+    tenant_id: str = Field(..., min_length=1, max_length=64)
+    store_id: str = Field(..., min_length=1, max_length=64)
+    question: str = Field(..., min_length=1, max_length=1000)
+    persist_recommendations: bool = True
+
+
+# ------------------------------------------------------------ Claude advisor
+
+@router.get("/claude/status")
+def claude_advisor_status(
+    _principal: Principal = Depends(require_permission("read:console")),
+):
+    """Whether the governed Claude advisor is configured (no secrets returned)."""
+    return claude_status()
+
+
+@router.post("/claude/advise")
+def claude_advisor_advise(
+    payload: ClaudeAdviceRequest,
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(require_permission("read:console")),
+):
+    """Ask Claude for grounded advice about one tenant/store.
+
+    Claude is advisory only and has no tools. Any recommendations it proposes
+    are saved as PROPOSED for human approval/rejection; this route never
+    approves or executes them. Requires ANTHROPIC_API_KEY; 503 when unset.
+    """
+    require_store(principal, payload.tenant_id, payload.store_id)
+    store = (
+        db.query(ConsoleStore)
+        .filter(
+            ConsoleStore.tenant_id == payload.tenant_id,
+            ConsoleStore.store_id == payload.store_id,
+        )
+        .first()
+    )
+    if store is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Store {payload.store_id!r} is not part of tenant {payload.tenant_id!r}",
+        )
+    try:
+        return claude_advise(
+            db,
+            tenant_id=payload.tenant_id,
+            store_id=payload.store_id,
+            question=payload.question,
+            persist_recommendations=payload.persist_recommendations,
+            requested_by=principal.subject,
+        )
+    except ClaudeError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
 
 # --------------------------------------------------------------- forecast

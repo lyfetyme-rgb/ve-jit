@@ -69,6 +69,7 @@ function wire() {
     $('view-' + state.view).classList.add('active');
     if (state.view === 'sales') loadOrders();
     if (state.view === 'freshness') loadFreshness();
+    if (state.view === 'claude') loadClaudeStatus();
   }));
   $('refreshInventory').addEventListener('click', loadInventory);
   $('refreshFreshness').addEventListener('click', loadFreshness);
@@ -79,6 +80,8 @@ function wire() {
     if (option && option.dataset.sku) $('wasteSku').value = option.dataset.sku;
   });
   $('refreshRecs').addEventListener('click', loadRecommendations);
+  $('refreshClaudeStatus').addEventListener('click', loadClaudeStatus);
+  $('claudeForm').addEventListener('submit', submitClaude);
   $('refreshAudit').addEventListener('click', loadAudit);
   $('addLine').addEventListener('click', addSaleLine);
   $('submitSale').addEventListener('click', submitSale);
@@ -239,6 +242,108 @@ async function loadRecommendations() {
     });
     await Promise.all([loadRecommendations(), loadAudit(), loadInventory()]);
   }));
+}
+
+async function loadClaudeStatus() {
+  const target = $('claudeStatus');
+  try {
+    const d = await json('/api/v1/intelligence/claude/status');
+    target.innerHTML = '';
+    const pill = document.createElement('span');
+    pill.className = 'pill ' + (d.configured ? 'ok' : 'warning');
+    pill.textContent = d.configured ? 'Configured' : 'Not configured (' + d.readiness + ')';
+    const text = document.createElement('span');
+    text.textContent = ` · ${d.provider} ${d.model} · ${d.api_version} · advisory only, no tools, never executes business actions.`;
+    target.append(pill, text);
+    if (!d.configured) {
+      const setup = document.createElement('p');
+      setup.className = 'note';
+      setup.textContent = d.setup || 'Set ANTHROPIC_API_KEY on the API service.';
+      target.append(setup);
+    }
+  } catch (err) {
+    target.textContent = 'Claude status unavailable: ' + String(err.message || err);
+  }
+}
+
+async function submitClaude(event) {
+  event.preventDefault();
+  const question = $('claudeQuestion').value.trim();
+  const answer = $('claudeAnswer');
+  const recs = $('claudeRecommendations');
+  const meta = $('claudeMeta');
+  const button = $('askClaude');
+  if (!question) { answer.textContent = 'Enter a question first.'; return; }
+  button.disabled = true;
+  answer.textContent = 'Asking Claude (advisory only)…';
+  recs.innerHTML = '';
+  meta.textContent = '';
+  try {
+    const d = await json('/api/v1/intelligence/claude/advise', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tenant_id: state.tenantId, store_id: state.storeId,
+        question, persist_recommendations: true,
+      }),
+    });
+    // Claude text is untrusted model output: render only through textContent.
+    answer.textContent = d.answer || '';
+    const note = document.createElement('p');
+    note.className = 'note';
+    note.textContent = d.governance || '';
+    answer.append(note);
+
+    if (!Array.isArray(d.recommendations) || !d.recommendations.length) {
+      const empty = document.createElement('p');
+      empty.className = 'muted';
+      empty.textContent = 'Claude returned no recommendations for this snapshot.';
+      recs.append(empty);
+    } else {
+      d.recommendations.forEach(r => {
+        const card = document.createElement('div');
+        card.className = 'rec';
+        const title = document.createElement('strong');
+        title.textContent = `${r.kind} · ${r.subject_type}: ${r.subject_id}`;
+        const pill = document.createElement('span');
+        pill.className = 'pill ' + (r.persisted ? 'ok' : 'warning');
+        pill.textContent = r.status + (r.persisted ? ' · saved' : (r.duplicate_of ? ' · duplicate' : ' · not saved'));
+        const summary = document.createElement('p');
+        summary.textContent = r.summary;
+        const detail = document.createElement('p');
+        detail.className = 'muted';
+        detail.textContent = `confidence ${Math.round((Number(r.confidence) || 0) * 100)}%` + (r.uid ? ` · ${r.uid}` : '');
+        card.append(title, ' ', pill, summary, detail);
+        if (r.rationale) {
+          const why = document.createElement('p');
+          why.className = 'muted';
+          why.textContent = r.rationale;
+          card.append(why);
+        }
+        if (r.recommended_action) {
+          const pre = document.createElement('pre');
+          pre.className = 'result';
+          pre.textContent = JSON.stringify(r.recommended_action, null, 2);
+          card.append(pre);
+        }
+        recs.append(card);
+      });
+    }
+    meta.textContent = JSON.stringify({
+      model: d.model, advisory_only: d.advisory_only,
+      executes_business_actions: d.executes_business_actions,
+      recommendations_created: d.recommendations_created,
+      recommendations_duplicate: d.recommendations_duplicate,
+      recommendations_invalid: d.recommendations_invalid,
+      context_summary: d.context_summary, usage: d.usage,
+    }, null, 2);
+    await Promise.all([loadRecommendations(), loadOverview()]);
+  } catch (err) {
+    const message = String(err.message || err);
+    answer.textContent = 'Claude advisor unavailable: ' + message +
+      (message.includes('503') ? ' — set ANTHROPIC_API_KEY on the API service (Render environment), never in the frontend.' : '');
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function addSaleLine() {

@@ -30,6 +30,7 @@
     <button class="tab" data-view="freshness">Freshness</button>
     <button class="tab" data-view="sales">Sell (POS)</button>
     <button class="tab" data-view="replenish">Replenishment</button>
+    <button class="tab" data-view="claude">Claude Advisor</button>
     <button class="tab" data-view="audit">Audit</button>
     <button class="tab" data-view="about">Platform</button>
   </nav>
@@ -119,6 +120,32 @@
       <div class="panel-head"><h2>Recommendation queue</h2><button id="refreshRecs">Refresh</button></div>
       <p class="note">Intelligence proposes. A named human approves. Operations executes.</p>
       <div id="recList"></div>
+    </section>
+
+    <section class="view" id="view-claude">
+      <div class="panel-head"><h2>Claude Advisor (advisory only)</h2><button id="refreshClaudeStatus" class="secondary">Refresh status</button></div>
+      <p class="note">Claude reads this store's scoped snapshot and can propose recommendations. It has no tools and cannot execute actions. Proposals are saved as PROPOSED for a named human to approve; Operations executes only approved actions.</p>
+      <div id="claudeStatus" class="panel"><span class="muted">Checking Claude configuration…</span></div>
+      <div class="panels">
+        <article class="panel">
+          <h2>Ask Claude</h2>
+          <form id="claudeForm">
+            <label>Question<textarea id="claudeQuestion" rows="3" maxlength="1000" placeholder="What should I replenish, mark down, or review first today?"></textarea></label>
+            <p><button type="submit" id="askClaude">Ask Claude (advisory)</button></p>
+          </form>
+          <p class="note">Sent to Claude: this store's SKU-level inventory, sales velocity, expiration risk, waste totals and active supplier terms. No customer PII. The API key stays on the server.</p>
+        </article>
+        <article class="panel">
+          <h2>Answer</h2>
+          <div id="claudeAnswer"><p class="muted">No answer yet.</p></div>
+        </article>
+      </div>
+      <article class="panel">
+        <h2>Proposed recommendations from this answer</h2>
+        <p class="note">Saved as PROPOSED. Approve them in Replenishment, then Operations executes.</p>
+        <div id="claudeRecommendations"></div>
+        <pre id="claudeMeta" class="result"></pre>
+      </article>
     </section>
 
     <section class="view" id="view-audit">
