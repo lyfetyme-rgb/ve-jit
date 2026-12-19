@@ -1,0 +1,57 @@
+name: Staging Smoke
+
+on:
+  schedule:
+    # Hourly. Also keeps the free Render instance from idling for too long.
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: staging-smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    name: Public staging smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: API health
+        run: |
+          set -euo pipefail
+          curl -fsS --retry 3 --retry-delay 10 --max-time 120 \
+            https://vejit-staging-api.onrender.com/health | tee health.json
+          python3 - <<'PY'
+          import json
+          data = json.load(open("health.json"))
+          assert data["status"] == "operational", data
+          assert data.get("version"), data
+          print(f"version={data['version']} commit={data.get('commit')}")
+          PY
+
+      - name: API readiness
+        run: |
+          set -euo pipefail
+          curl -fsS --retry 3 --retry-delay 10 --max-time 120 \
+            https://vejit-staging-api.onrender.com/health/ready
+
+      - name: Static UI pages
+        run: |
+          set -euo pipefail
+          for path in "" "console" "config.js" "console/config.js"; do
+            code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 60 \
+              "https://vejit-staging.vercel.app/${path}")
+            echo "${code} /${path}"
+            test "${code}" = "200"
+          done
+
+      - name: UI points at staging API
+        run: |
+          set -euo pipefail
+          for path in "config.js" "console/config.js"; do
+            curl -fsS --max-time 60 "https://vejit-staging.vercel.app/${path}" \
+              | grep -F 'https://vejit-staging-api.onrender.com'
+          done

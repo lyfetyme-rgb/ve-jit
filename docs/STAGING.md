@@ -21,6 +21,9 @@ environment. They run on store hardware from the released bundles.
 - Store Console: `https://vejit-staging.vercel.app/console`
 - API: `https://vejit-staging-api.onrender.com`
 
+Operational backlog and next steps to production:
+[OPERATIONAL-READINESS.md](OPERATIONAL-READINESS.md).
+
 ## Prerequisites
 
 - A Render account with this GitHub repository connected.
