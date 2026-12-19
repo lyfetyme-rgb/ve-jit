@@ -32,9 +32,10 @@ table { width: 100%; border-collapse: collapse; background: var(--panel); border
 th, td { text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--line); font-size: 13px; }
 th { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
 .pill { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; border: 1px solid var(--line); }
-.pill.ok, .pill.paid, .pill.executed { color: var(--green); border-color: var(--green); }
-.pill.low, .pill.proposed, .pill.approved { color: var(--amber); border-color: var(--amber); }
-.pill.out, .pill.rejected, .pill.blocked { color: var(--red); border-color: var(--red); }
+.pill.ok, .pill.paid, .pill.executed, .pill.healthy { color: var(--green); border-color: var(--green); }
+.pill.low, .pill.proposed, .pill.approved, .pill.warning { color: var(--amber); border-color: var(--amber); }
+.pill.out, .pill.rejected, .pill.blocked, .pill.expired, .pill.critical { color: var(--red); border-color: var(--red); }
+.pill.watch { color: var(--accent); border-color: var(--accent); }
 .result { background: #070e19; border: 1px solid var(--line); border-radius: 9px; padding: 12px; min-height: 70px; max-height: 320px; overflow: auto; font-size: 12px; }
 .rec { background: #0d1726; border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 10px; }
 .rec p { margin: 6px 0; }
@@ -42,8 +43,16 @@ th { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spa
 .sale-line { display: flex; gap: 8px; margin-bottom: 8px; }
 .sale-line input { min-width: 0; flex: 1; }
 .sale-line .qty { flex: 0 0 90px; }
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+.form-grid label { display: grid; gap: 4px; font-size: 11px; color: var(--muted); }
+.form-grid input, .form-grid select { min-width: 0; width: 100%; }
+.form-grid .span-2 { grid-column: span 2; }
+.form-grid .checkbox { display: flex; align-items: center; gap: 8px; padding-top: 18px; }
+.form-grid .checkbox input { width: auto; }
+.kv { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.kv:last-child { border-bottom: none; }
 .error { color: var(--red); padding: 24px; }
-@media (max-width: 700px) { .controls { align-items: stretch; } .panels { grid-template-columns: 1fr; } }
+@media (max-width: 700px) { .controls { align-items: stretch; } .panels { grid-template-columns: 1fr; } .form-grid { grid-template-columns: 1fr; } .form-grid .span-2 { grid-column: span 1; } }
 
 /* VE-JIT sign-in dialog */
 .vejit-login-overlay { position: fixed; inset: 0; background: #050a12dd; display: none; align-items: center; justify-content: center; z-index: 1000; }

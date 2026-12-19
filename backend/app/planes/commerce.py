@@ -145,7 +145,15 @@ def reverse_points(db: Session, member: LoyaltyMember, points: int) -> None:
     db.refresh(member)
 
 
-def apply_sale_movements(db: Session, *, lines: list[dict], store_id: str, order_ref: str, actor: str) -> None:
+def apply_sale_movements(
+    db: Session,
+    *,
+    lines: list[dict],
+    store_id: str,
+    order_ref: str,
+    actor: str,
+    tenant_id: Optional[str] = None,
+) -> None:
     for line in lines:
         apply_stock_movement(
             db,
@@ -156,6 +164,22 @@ def apply_sale_movements(db: Session, *, lines: list[dict], store_id: str, order
             actor=actor,
             ref=order_ref,
         )
+        if tenant_id:
+            # Lot detail follows the aggregate ledger. A sale is never blocked
+            # because a batch record is incomplete; the shortfall is visible in
+            # the lot view and can be reconciled by Operations.
+            from app.planes.shelf_life import consume_lots_fefo
+
+            consume_lots_fefo(
+                db,
+                tenant_id=tenant_id,
+                store_id=store_id,
+                sku=line["sku"],
+                quantity=int(line["quantity"]),
+                reason="SALE",
+                ref=order_ref,
+                actor=actor,
+            )
 
 
 def restock_lines(db: Session, *, lines: list[dict], store_id: str, order_ref: str, actor: str) -> None:
@@ -181,6 +205,7 @@ def place_order(
     member_number: Optional[str],
     client_order_id: Optional[str],
     lines: list[dict],
+    tenant_id: Optional[str] = None,
 ) -> tuple[CommerceOrder, bool]:
     """Place and settle an order. Returns (order, created).
 
@@ -232,7 +257,14 @@ def place_order(
         total=total,
         points_earned=0,
     )
-    apply_sale_movements(db, lines=priced, store_id=store_id, order_ref=order_ref, actor=actor)
+    apply_sale_movements(
+        db,
+        lines=priced,
+        store_id=store_id,
+        order_ref=order_ref,
+        actor=actor,
+        tenant_id=tenant_id,
+    )
 
     db.add(order)
     db.flush()

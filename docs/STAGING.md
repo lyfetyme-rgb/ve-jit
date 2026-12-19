@@ -121,11 +121,73 @@ Use the exact Vercel production origin, comma-separated if you also want a
 preview origin. Save and redeploy the service. The API rejects cross-origin
 writes whose `Origin` is not in this list.
 
-## 4. Verify
+## 4. Commercial backend (before charging customers)
+
+The API starts without these and `GET /api/v1/public/plans` plus lead intake
+work, but configure them in Render Dashboard → `vejit-staging-api` → Environment
+when moving from demo to paid onboarding. The Render env-var write API returns
+`403`, so use the dashboard. Put secrets only in Render, never in Git or Vercel.
+
+```
+PUBLIC_APP_URL=https://vejit-staging.vercel.app
+SALES_EMAIL=<sales inbox>
+EMAIL_PROVIDER=smtp            # or resend; none records outbox rows as SKIPPED
+EMAIL_FROM=VE-JIT <no-reply@your-verified-domain>
+# SMTP_HOST/SMTP_PORT/SMTP_USERNAME/SMTP_PASSWORD or RESEND_API_KEY
+BILLING_PROVIDER=stripe
+# STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET
+# STRIPE_PRICE_AUDIT, STRIPE_PRICE_PILOT
+# STRIPE_PRICE_STARTER, STRIPE_PRICE_GROWTH, STRIPE_PRICE_SCALE
+MIN_PASSWORD_LENGTH=12
+```
+
+- `PUBLIC_APP_URL` makes invite and password-reset emails link to
+  `https://vejit-staging.vercel.app/console?...`.
+- With `EMAIL_PROVIDER=none` (default), outbox rows are retained as `SKIPPED`
+  and can be retried later with `POST /api/v1/platform/email-outbox/{id}/retry`.
+- Stripe webhook URL:
+  `https://vejit-staging-api.onrender.com/api/v1/billing/stripe/webhook`
+  (subscribe to `checkout.session.completed`,
+  `customer.subscription.updated`, `customer.subscription.deleted`,
+  `invoice.paid`, `invoice.payment_failed`). Checkout returns `503` and portal
+  returns `409` until Stripe is configured.
+- Commercial tables are created at startup by `Base.metadata.create_all` on
+  PostgreSQL; SQLite installs use
+  `infrastructure/migrations/0004_business_control_plane.sqlite.sql`.
+
+## 4b. Optional Claude advisor
+
+The Claude Advisor is optional and advisory-only (Intelligence plane). Add the
+secret only in Render Dashboard -> `vejit-staging-api` -> Environment:
+
+```
+ANTHROPIC_API_KEY=<anthropic api key>
+# CLAUDE_ENABLED=false        # optional kill switch
+# CLAUDE_MODEL=claude-sonnet-5-5
+```
+
+Never set `ANTHROPIC_API_KEY` in Vercel or commit it. When unset, `GET
+/api/v1/intelligence/claude/status` reports `readiness: "missing_api_key"` and
+`POST /api/v1/intelligence/claude/advise` returns `503` without calling
+Anthropic; the rest of staging is unaffected. After saving, Render redeploys;
+verify with a bearer token:
+
+```bash
+curl -fsS https://vejit-staging-api.onrender.com/api/v1/intelligence/claude/status \
+  -H "Authorization: Bearer <demo token>"
+```
+
+Then use the Store Console **Claude Advisor** tab (requires the current static
+bundle) or call the advise route; proposals appear as `PROPOSED` in the
+Replenishment queue and follow normal approve -> Operations execute. See
+`docs/CLAUDE_ADVISOR.md`.
+
+## 5. Verify
 
 ```bash
 curl -fsS https://vejit-staging-api.onrender.com/health
 curl -fsS https://vejit-staging-api.onrender.com/health/ready
+curl -fsS https://vejit-staging-api.onrender.com/api/v1/public/plans
 ```
 
 `/health` reports the app version and, on Render, the deployed commit SHA from
@@ -205,3 +267,12 @@ Paid plans can be selected in the Render Dashboard without changing this file.
 - Staging is not a production environment: no PCI cardholder data, no real
   retailer credentials, and no production signing keys.
 - Vercel serves only static files; all writes go to the Render API.
+- Commercial secrets (`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, SMTP/Resend
+  credentials, `SALES_EMAIL`) belong only in Render. The public plan catalog
+  contains prices, not credentials. Stripe webhooks are verified by signature;
+  invite/reset tokens are stored hashed and returned only inside emails.
+- `ANTHROPIC_API_KEY` belongs only in the API service's Render environment (or
+  a mounted `ANTHROPIC_API_KEY_FILE`), never in Vercel or Git. Claude is
+  advisory-only: it receives a scoped store snapshot with no customer PII, has
+  no tools, and its proposals remain `PROPOSED` until a named human approves
+  and Operations executes.

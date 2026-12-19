@@ -34,6 +34,8 @@ Operations and Intelligence.
 - Purchasing and procurement
 - Replenishment
 - Receiving and put-away
+- Shelf-life rules, dated lots and FEFO consumption
+- Expiration-aware waste logging with disposition and lot linkage
 - Distribution-center transfers
 - Supplier terms and SLAs
 - Vendor collaboration
@@ -43,6 +45,7 @@ Operations and Intelligence.
 - Demand forecasting
 - Inventory anomaly detection
 - Shelf availability insights
+- Expiration-risk analysis (read-only)
 - Queue and workforce guidance
 - Supplier intelligence
 - Waste and spoilage analysis
@@ -127,7 +130,13 @@ is honoured only when no price book entry exists — never as an override.
 |---|---|---|
 | GET | `/api/v1/operations/ledger` | Append-only stock movement journal (filter by sku/reason) |
 | POST | `/api/v1/operations/adjustments` | Signed stock adjustment (`ADJUSTMENT` / `CYCLE_COUNT`), requires actor |
-| POST | `/api/v1/operations/waste` | Record waste event (SPOILAGE/EXPIRED/DAMAGE/SHRINK/OTHER); posts WASTE ledger entry |
+| POST | `/api/v1/operations/waste` | Record waste event with optional lot, disposition, cost and offline `event_id`; posts WASTE ledger entry and lot movement |
+| GET | `/api/v1/operations/waste` | List waste events (filter by store/sku/reason) |
+| POST | `/api/v1/operations/lots` | Receive a dated lot; posts RECEIPT to inventory and lot ledgers |
+| GET | `/api/v1/operations/lots` | List lots (FEFO order; optionally include empty) |
+| GET | `/api/v1/operations/expiration-risk` | Expiring/expired lots, buckets and at-risk dollar value |
+| POST | `/api/v1/operations/shelf-life/rules` | Create/replace a chain, store, category or SKU shelf-life rule |
+| GET | `/api/v1/operations/shelf-life/rules` | List shelf-life rules |
 | POST | `/api/v1/operations/suppliers` | Create supplier with terms/SLAs (payment terms, lead time, OTIF %, fill-rate %) |
 | GET | `/api/v1/operations/suppliers` | List suppliers |
 | GET | `/api/v1/operations/suppliers/{id}` | Supplier detail |
@@ -182,13 +191,21 @@ baseline `inventory_items` table is untouched):
 - Commerce: `product_prices`, `promotions`, `loyalty_members`,
   `commerce_orders`, `commerce_order_lines`
 - Operations: `inventory_ledger`, `suppliers`, `purchase_orders`,
-  `purchase_order_lines`, `transfer_orders`, `vendor_messages`, `waste_records`
+  `purchase_order_lines`, `transfer_orders`, `vendor_messages`, `waste_records`,
+  `shelf_life_rules`, `inventory_lots`, `lot_movements`
 - Intelligence: `recommendations`
 
 `inventory_ledger` is append-only. `increments`/`decrements` are signed
 integer deltas with a reason, a reference (order ref, PO number, transfer ref,
 waste id) and the acting identity. The cached quantity is for reads; the
 ledger is the audit trail.
+
+Shelf-life detail is a second, batch-level ledger. `inventory_lots` holds the
+expiration date and remaining quantity per received batch; `lot_movements` is
+append-only and records every lot change. Sales consume usable lots in
+first-expired-first-out order, while the aggregate inventory ledger remains
+authoritative. Waste can target a specific lot or let FEFO clear the oldest
+stock, and always records the disposition and actor.
 
 ## Identity and authorization
 

@@ -23,7 +23,7 @@ Catalog format (see ``config/retailers.demo.json``)::
 
 import json
 import os
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -34,10 +34,15 @@ from app.db.models import InventoryItem
 from app.planes.commerce import CommerceOrder, CommerceOrderLine
 from app.planes.models import (
     InventoryLedgerEntry,
+    InventoryLot,
+    LotMovement,
     ProductPrice,
     Recommendation,
+    ShelfLifeRule,
     Supplier,
+    WasteRecord,
 )
+from app.planes.shelf_life import resolve_rule, upsert_rule
 
 DEFAULT_CONFIG_PATH = (
     Path(__file__).resolve().parents[3] / "config" / "retailers.demo.json"
@@ -122,6 +127,8 @@ def seed_retailers(db: Session, config: Optional[dict[str, Any] | str | Path] = 
             tenant.description = retailer.get("description")
             tenant.sku_prefix = retailer["sku_prefix"]
 
+        _ensure_shelf_life_rules(db, retailer)
+
         for store_spec in retailer["stores"]:
             store_id = store_spec["store_id"]
             store = db.query(ConsoleStore).filter(ConsoleStore.store_id == store_id).first()
@@ -150,6 +157,7 @@ def seed_retailers(db: Session, config: Optional[dict[str, Any] | str | Path] = 
                         quantity=int(item["quantity"]),
                         reorder_point=int(item["reorder_point"]),
                         unit_cost=round(price * 0.65, 4), version=1,
+                        category=item.get("category"),
                     ))
                     db.add(InventoryLedgerEntry(
                         sku=sku, store_id=store_id, delta=int(item["quantity"]),
@@ -157,6 +165,10 @@ def seed_retailers(db: Session, config: Optional[dict[str, Any] | str | Path] = 
                         ref=f"seed:{retailer['tenant_id']}",
                     ))
                     created["skus"] += 1
+                else:
+                    existing = db.query(InventoryItem).filter(InventoryItem.sku == sku).first()
+                    if existing is not None and not existing.category and item.get("category"):
+                        existing.category = item["category"]
                 if (
                     db.query(ProductPrice)
                     .filter(ProductPrice.sku == sku, ProductPrice.store_id == store_id)
@@ -167,6 +179,10 @@ def seed_retailers(db: Session, config: Optional[dict[str, Any] | str | Path] = 
                         sku=sku, store_id=store_id, unit_price=price,
                         valid_from=datetime.now(timezone.utc), active=True,
                     ))
+
+                _ensure_demo_lots(db, retailer, store_id, item)
+
+            _ensure_demo_waste(db, retailer, store_id)
 
             order_ref = f"SEED-{store_id}"
             if db.query(CommerceOrder).filter(CommerceOrder.order_ref == order_ref).first() is None:
@@ -216,6 +232,242 @@ def seed_retailers(db: Session, config: Optional[dict[str, Any] | str | Path] = 
 
 # Backwards-compatible name used by main.py and the existing tests.
 seed_demo = seed_retailers
+
+
+def _ensure_shelf_life_rules(db: Session, retailer: dict[str, Any]) -> None:
+    """Create chain-wide rules from config, or derive them from categories."""
+    specs = list(retailer.get("shelf_life_rules") or [])
+    if not specs:
+        seen: dict[str, int] = {}
+        for item in retailer["catalog"]:
+            category = item.get("category")
+            days = item.get("shelf_life_days")
+            if category and days and category not in seen:
+                seen[category] = int(days)
+        specs = [
+            {"category": category, "shelf_life_days": days}
+            for category, days in seen.items()
+        ]
+
+    for spec in specs:
+        if not spec.get("category") and not spec.get("sku"):
+            continue
+        upsert_rule(
+            db,
+            tenant_id=retailer["tenant_id"],
+            store_id=spec.get("store_id"),
+            sku=spec.get("sku"),
+            category=spec.get("category"),
+            shelf_life_days=int(spec["shelf_life_days"]),
+            min_remaining_at_receipt_days=int(spec.get("min_remaining_at_receipt_days", 0)),
+            min_remaining_at_sale_days=int(spec.get("min_remaining_at_sale_days", 0)),
+            markdown_after_days=int(spec.get("markdown_after_days", 2)),
+            track_lots=bool(spec.get("track_lots", True)),
+        )
+
+
+def _ensure_demo_lots(db: Session, retailer: dict[str, Any], store_id: str, item: dict[str, Any]) -> None:
+    """Split seeded on-hand into dated batches so the Freshness view is useful."""
+    sku = item["sku"]
+    category = item.get("category")
+    shelf_life_days = item.get("shelf_life_days")
+    if not category and not shelf_life_days:
+        return
+
+    existing = (
+        db.query(InventoryLot)
+        .filter(InventoryLot.store_id == store_id, InventoryLot.sku == sku)
+        .first()
+    )
+    if existing is not None:
+        return
+
+    inventory = db.query(InventoryItem).filter(InventoryItem.sku == sku).first()
+    if inventory is None or inventory.quantity <= 0:
+        return
+    on_hand = int(inventory.quantity)
+
+    rule = resolve_rule(
+        db,
+        tenant_id=retailer["tenant_id"],
+        store_id=store_id,
+        sku=sku,
+        category=category,
+    )
+    if not shelf_life_days and rule is not None:
+        shelf_life_days = rule.shelf_life_days
+    if not shelf_life_days:
+        return
+
+    expiring_qty = item.get("demo_expiring_quantity")
+    expired_qty = item.get("demo_expired_quantity")
+    if expiring_qty is None and expired_qty is None:
+        expiring_qty = max(1, min(6, on_hand // 4))
+        expired_qty = 0
+    expiring_qty = max(0, min(int(expiring_qty or 0), on_hand))
+    expired_qty = max(0, min(int(expired_qty or 0), on_hand - expiring_qty))
+    fresh_qty = on_hand - expiring_qty - expired_qty
+
+    today = datetime.now(timezone.utc).date()
+    unit_cost = float(inventory.unit_cost or 0.0)
+    received = datetime.now(timezone.utc)
+
+    if expired_qty:
+        _seed_lot(
+            db, retailer, store_id, sku,
+            f"SEED-{store_id}-{sku}-EXPIRED"[:128],
+            expired_qty,
+            today - timedelta(days=int(item.get("demo_expired_days_ago", 1))),
+            unit_cost,
+            received - timedelta(days=max(1, int(shelf_life_days))),
+        )
+    if expiring_qty:
+        _seed_lot(
+            db, retailer, store_id, sku,
+            f"SEED-{store_id}-{sku}-SOON"[:128],
+            expiring_qty,
+            today + timedelta(days=int(item.get("demo_expiring_in_days", 2))),
+            unit_cost,
+            received - timedelta(days=max(1, int(shelf_life_days) - 2)),
+        )
+    if fresh_qty:
+        _seed_lot(
+            db, retailer, store_id, sku,
+            f"SEED-{store_id}-{sku}-FRESH"[:128],
+            fresh_qty,
+            today + timedelta(days=int(shelf_life_days)),
+            unit_cost,
+            received,
+        )
+
+
+def _seed_lot(
+    db: Session,
+    retailer: dict[str, Any],
+    store_id: str,
+    sku: str,
+    lot_code: str,
+    quantity: int,
+    expiration_date: date,
+    unit_cost: float,
+    received_at: datetime,
+) -> InventoryLot:
+    lot = InventoryLot(
+        tenant_id=retailer["tenant_id"],
+        store_id=store_id,
+        sku=sku,
+        lot_code=lot_code,
+        quantity_received=quantity,
+        quantity_remaining=quantity,
+        unit_cost=unit_cost,
+        received_at=received_at,
+        expiration_date=expiration_date,
+        status="ACTIVE",
+        source_ref="seed:freshness",
+        version=1,
+    )
+    db.add(lot)
+    db.flush()
+    db.add(LotMovement(
+        tenant_id=retailer["tenant_id"],
+        store_id=store_id,
+        sku=sku,
+        lot_id=lot.id,
+        lot_code=lot_code,
+        delta=quantity,
+        reason="RECEIPT",
+        ref="seed:freshness",
+        actor="console-seed",
+    ))
+    return lot
+
+
+def _ensure_demo_waste(db: Session, retailer: dict[str, Any], store_id: str) -> None:
+    """Seed one historical waste record without changing current on-hand.
+
+    The +3 receipt / -3 waste ledger pair nets to zero, so the aggregate
+    inventory and the ledger stay reconciled while the Freshness view has a
+    realistic waste history to show on first load.
+    """
+    if not retailer.get("demo_waste"):
+        return
+    item = next(
+        (i for i in retailer["catalog"] if i.get("category") and i.get("shelf_life_days")),
+        None,
+    )
+    if item is None:
+        return
+    sku = item["sku"]
+    event_id = f"seed-waste-{store_id}-{sku}"[:64]
+    if db.query(WasteRecord).filter(WasteRecord.event_id == event_id).first() is not None:
+        return
+
+    inventory = db.query(InventoryItem).filter(InventoryItem.sku == sku).first()
+    unit_cost = float(inventory.unit_cost if inventory is not None else 0.0)
+    quantity = 3
+    today = datetime.now(timezone.utc).date()
+    lot_code = f"SEED-WASTE-{store_id}-{sku}"[:128]
+    lot = (
+        db.query(InventoryLot)
+        .filter(
+            InventoryLot.store_id == store_id,
+            InventoryLot.sku == sku,
+            InventoryLot.lot_code == lot_code,
+        )
+        .first()
+    )
+    if lot is None:
+        lot = InventoryLot(
+            tenant_id=retailer["tenant_id"],
+            store_id=store_id,
+            sku=sku,
+            lot_code=lot_code,
+            quantity_received=quantity,
+            quantity_remaining=0,
+            unit_cost=unit_cost,
+            received_at=datetime.now(timezone.utc) - timedelta(days=5),
+            expiration_date=today - timedelta(days=1),
+            status="DISPOSED",
+            source_ref="seed:waste-history",
+            version=1,
+        )
+        db.add(lot)
+        db.flush()
+        db.add(LotMovement(
+            tenant_id=retailer["tenant_id"], store_id=store_id, sku=sku,
+            lot_id=lot.id, lot_code=lot_code, delta=quantity,
+            reason="RECEIPT", ref="seed:waste-history", actor="console-seed",
+        ))
+        db.add(LotMovement(
+            tenant_id=retailer["tenant_id"], store_id=store_id, sku=sku,
+            lot_id=lot.id, lot_code=lot_code, delta=-quantity,
+            reason="WASTE", ref=event_id, actor="console-seed",
+        ))
+        # Historical pair keeps the aggregate ledger balanced.
+        db.add(InventoryLedgerEntry(
+            sku=sku, store_id=store_id, delta=quantity, reason="RECEIPT",
+            actor="console-seed", ref="seed:waste-history",
+        ))
+        db.add(InventoryLedgerEntry(
+            sku=sku, store_id=store_id, delta=-quantity, reason="WASTE",
+            actor="console-seed", ref=event_id,
+        ))
+
+    db.add(WasteRecord(
+        sku=sku,
+        store_id=store_id,
+        quantity=quantity,
+        unit="unit",
+        reason="EXPIRED",
+        disposition="DISCARDED",
+        estimated_cost=round(quantity * unit_cost, 2),
+        lot_id=lot.id,
+        lot_code=lot_code,
+        expiration_date=today - timedelta(days=1),
+        notes="Seeded historical waste for demo",
+        event_id=event_id,
+        recorded_by="console-seed",
+    ))
 
 
 def _ensure_supplier(db: Session, tenant_id: str) -> int:

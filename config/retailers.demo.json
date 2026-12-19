@@ -7,6 +7,12 @@
       "vertical": "grocery",
       "description": "Grocery / cold-chain archetype. Represents any supermarket chain.",
       "sku_prefix": "GR-",
+      "demo_waste": true,
+      "shelf_life_rules": [
+        { "category": "dairy", "shelf_life_days": 14, "min_remaining_at_receipt_days": 5, "min_remaining_at_sale_days": 0, "markdown_after_days": 3 },
+        { "category": "bakery", "shelf_life_days": 6, "min_remaining_at_receipt_days": 2, "min_remaining_at_sale_days": 0, "markdown_after_days": 2 },
+        { "category": "meat", "shelf_life_days": 3, "min_remaining_at_receipt_days": 1, "min_remaining_at_sale_days": 0, "markdown_after_days": 1 }
+      ],
       "stores": [
         {
           "store_id": "GR-VA-042",
@@ -17,10 +23,10 @@
         }
       ],
       "catalog": [
-        { "sku": "GR-MILK-1G", "name": "Whole Milk 1 Gallon", "price": 3.79, "quantity": 48, "reorder_point": 12 },
-        { "sku": "GR-EGGS-12", "name": "Large Eggs 12 ct", "price": 3.29, "quantity": 36, "reorder_point": 12 },
-        { "sku": "GR-BREAD-WH", "name": "White Bread 20 oz", "price": 2.49, "quantity": 60, "reorder_point": 18 },
-        { "sku": "GR-CHICK-BR", "name": "Chicken Breast lb", "price": 6.99, "quantity": 22, "reorder_point": 8 }
+        { "sku": "GR-MILK-1G", "name": "Whole Milk 1 Gallon", "price": 3.79, "quantity": 48, "reorder_point": 12, "category": "dairy", "shelf_life_days": 14, "demo_expiring_quantity": 8, "demo_expiring_in_days": 1 },
+        { "sku": "GR-EGGS-12", "name": "Large Eggs 12 ct", "price": 3.29, "quantity": 36, "reorder_point": 12, "category": "dairy", "shelf_life_days": 21, "demo_expired_quantity": 4 },
+        { "sku": "GR-BREAD-WH", "name": "White Bread 20 oz", "price": 2.49, "quantity": 60, "reorder_point": 18, "category": "bakery", "shelf_life_days": 6, "demo_expiring_quantity": 10, "demo_expiring_in_days": 3 },
+        { "sku": "GR-CHICK-BR", "name": "Chicken Breast lb", "price": 6.99, "quantity": 22, "reorder_point": 8, "category": "meat", "shelf_life_days": 3, "demo_expiring_quantity": 6, "demo_expiring_in_days": 0 }
       ]
     },
     {

@@ -27,8 +27,10 @@
   <nav class="tabs" id="tabs">
     <button class="tab active" data-view="overview">Overview</button>
     <button class="tab" data-view="inventory">Inventory</button>
+    <button class="tab" data-view="freshness">Freshness</button>
     <button class="tab" data-view="sales">Sell (POS)</button>
     <button class="tab" data-view="replenish">Replenishment</button>
+    <button class="tab" data-view="claude">Claude Advisor</button>
     <button class="tab" data-view="audit">Audit</button>
     <button class="tab" data-view="about">Platform</button>
   </nav>
@@ -45,6 +47,59 @@
     <section class="view" id="view-inventory">
       <div class="panel-head"><h2>Inventory by store</h2><button id="refreshInventory">Refresh</button></div>
       <table id="inventoryTable"><thead><tr><th>SKU</th><th>Item</th><th>On hand</th><th>Reorder at</th><th>Status</th></tr></thead><tbody></tbody></table>
+    </section>
+
+    <section class="view" id="view-freshness">
+      <div class="panel-head"><h2>Freshness &amp; waste</h2><button id="refreshFreshness">Refresh</button></div>
+      <p class="note">Operations owns lots and disposal. Intelligence only surfaces expiration risk. Every waste log posts to the inventory and lot ledgers.</p>
+      <div class="kpis" id="freshKpis"></div>
+      <div class="panels">
+        <article class="panel">
+          <h2>Expiring &amp; expired lots</h2>
+          <table id="freshnessTable">
+            <thead><tr><th>SKU</th><th>Lot</th><th>Qty</th><th>Value</th><th>Expires</th><th>Days left</th><th>Action</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </article>
+        <article class="panel">
+          <h2>Log waste</h2>
+          <form id="wasteForm" class="form-grid">
+            <label>Lot<select id="wasteLot"></select></label>
+            <label>SKU<input id="wasteSku" placeholder="SKU" /></label>
+            <label>Quantity<input id="wasteQty" type="number" min="1" value="1" /></label>
+            <label>Reason<select id="wasteReason">
+              <option>SPOILAGE</option><option>EXPIRED</option><option>DAMAGE</option>
+              <option>SHRINK</option><option>OTHER</option>
+            </select></label>
+            <label>Disposition<select id="wasteDisposition">
+              <option>DISCARDED</option><option>DONATED</option><option>COMPOSTED</option>
+              <option>MARKDOWN_SOLD</option><option>RETURNED_TO_VENDOR</option>
+            </select></label>
+            <label class="span-2">Notes<input id="wasteNotes" placeholder="Optional note" /></label>
+            <div class="span-2"><button type="submit">Log waste (Operations)</button></div>
+          </form>
+          <pre id="wasteResult" class="result">Ready.</pre>
+        </article>
+      </div>
+      <div class="panels">
+        <article class="panel"><h2>Waste by reason (30d)</h2><div id="wasteSummary"></div></article>
+        <article class="panel"><h2>Shelf-life rules</h2><div id="ruleList"></div></article>
+        <article class="panel">
+          <h2>Add / update a rule</h2>
+          <form id="ruleForm" class="form-grid">
+            <label>Scope<select id="ruleScope"><option value="store">This store</option><option value="chain">Chain-wide</option></select></label>
+            <label>Target<select id="ruleTargetType"><option value="category">Category</option><option value="sku">SKU</option></select></label>
+            <label>Value<input id="ruleTarget" placeholder="dairy / GR-MILK-1G" /></label>
+            <label>Shelf life (days)<input id="ruleDays" type="number" min="1" value="14" /></label>
+            <label>Min days at receipt<input id="ruleReceipt" type="number" min="0" value="0" /></label>
+            <label>Min days at sale<input id="ruleSale" type="number" min="0" value="0" /></label>
+            <label>Markdown after (days)<input id="ruleMarkdown" type="number" min="0" value="2" /></label>
+            <label class="checkbox"><input id="ruleTrackLots" type="checkbox" checked /> Track lots</label>
+            <div class="span-2"><button type="submit">Save rule</button></div>
+          </form>
+          <pre id="ruleResult" class="result">Ready.</pre>
+        </article>
+      </div>
     </section>
 
     <section class="view" id="view-sales">
@@ -65,6 +120,32 @@
       <div class="panel-head"><h2>Recommendation queue</h2><button id="refreshRecs">Refresh</button></div>
       <p class="note">Intelligence proposes. A named human approves. Operations executes.</p>
       <div id="recList"></div>
+    </section>
+
+    <section class="view" id="view-claude">
+      <div class="panel-head"><h2>Claude Advisor (advisory only)</h2><button id="refreshClaudeStatus" class="secondary">Refresh status</button></div>
+      <p class="note">Claude reads this store's scoped snapshot and can propose recommendations. It has no tools and cannot execute actions. Proposals are saved as PROPOSED for a named human to approve; Operations executes only approved actions.</p>
+      <div id="claudeStatus" class="panel"><span class="muted">Checking Claude configuration…</span></div>
+      <div class="panels">
+        <article class="panel">
+          <h2>Ask Claude</h2>
+          <form id="claudeForm">
+            <label>Question<textarea id="claudeQuestion" rows="3" maxlength="1000" placeholder="What should I replenish, mark down, or review first today?"></textarea></label>
+            <p><button type="submit" id="askClaude">Ask Claude (advisory)</button></p>
+          </form>
+          <p class="note">Sent to Claude: this store's SKU-level inventory, sales velocity, expiration risk, waste totals and active supplier terms. No customer PII. The API key stays on the server.</p>
+        </article>
+        <article class="panel">
+          <h2>Answer</h2>
+          <div id="claudeAnswer"><p class="muted">No answer yet.</p></div>
+        </article>
+      </div>
+      <article class="panel">
+        <h2>Proposed recommendations from this answer</h2>
+        <p class="note">Saved as PROPOSED. Approve them in Replenishment, then Operations executes.</p>
+        <div id="claudeRecommendations"></div>
+        <pre id="claudeMeta" class="result"></pre>
+      </article>
     </section>
 
     <section class="view" id="view-audit">
